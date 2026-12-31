@@ -1,0 +1,173 @@
+/* Career: one driver, seven series, from box stock karts up to late models and sprint cars.
+   It keeps its own money, cars and garage in S.cr, so nothing here touches what was won and bought in single races. ui.js hands over its menu tools through init(). */
+const Career = (() => {
+'use strict';
+const { min, max, round, random, floor } = Math, { TRACKS, CLASSES, clamp } = Sim;
+/* rounds: [track, time of day, how the clay was prepped]. win: what a feature pays. fund: what the champion gets. worth: what the car costs to keep straight. k: how dear its parts are */
+const SERIES = [
+  { id: 'box', name: 'Box Stock Kart League', cls: 'box', tier: 1, price: 0, worth: 900, win: 300, fund: 1000, laps: 8, k: .7, rounds: [['millbridge', 'day', 'normal'], ['tulsa', 'night', 'normal'], ['millbridge', 'dusk', 'heavy'], ['tulsa', 'night', 'slick'], ['millbridge', 'night', 'normal']], say: 'Where everybody starts. Small engines, close racing, cheap mistakes.' },
+  { id: 'outlaw', name: 'Outlaw Kart Series', cls: 'outlaw', tier: 2, price: 1500, worth: 2500, win: 700, fund: 2200, laps: 10, k: 1, rounds: [['millbridge', 'night', 'normal'], ['tulsa', 'night', 'normal'], ['fairbury', 'dusk', 'heavy'], ['millbridge', 'day', 'slick'], ['tulsa', 'night', 'slick'], ['millbridge', 'night', 'heavy']], say: 'Two-stroke power and a big wing. Things start happening fast.' },
+  { id: 'micro', name: 'Micro Sprint Tour', cls: 'micro', tier: 3, price: 5000, worth: 8000, win: 1500, fund: 5000, laps: 12, k: 1.6, rounds: [['millbridge', 'night', 'heavy'], ['tulsa', 'night', 'normal'], ['fairbury', 'dusk', 'normal'], ['husets', 'day', 'normal'], ['i55', 'night', 'slick'], ['millbridge', 'night', 'normal']], say: 'Your first real race car, and your first long tows to the track.' },
+  { id: 'midget', name: 'National Midget Series', cls: 'midget', tier: 4, price: 12000, worth: 18000, win: 3000, fund: 9000, laps: 12, k: 2.4, rounds: [['tulsa', 'night', 'normal'], ['fairbury', 'dusk', 'heavy'], ['i55', 'night', 'normal'], ['husets', 'day', 'slick'], ['cedar', 'night', 'normal'], ['millbridge', 'night', 'normal'], ['tulsa', 'night', 'heavy']], say: 'No wing, no mercy. Finish well here and the big cars open up.' },
+  { id: 'mod', name: 'Modified Tour', cls: 'mod', tier: 5, price: 20000, worth: 30000, win: 5000, fund: 15000, laps: 15, k: 3.6, rounds: [['volusia', 'night', 'normal'], ['fairbury', 'dusk', 'normal'], ['cedar', 'day', 'slick'], ['charlotte', 'night', 'normal'], ['lernerville', 'dusk', 'heavy'], ['bristol', 'day', 'normal'], ['eldora', 'night', 'normal']], say: 'Big V8s with open front wheels. The cheapest way into full-size racing.' },
+  { id: 'late', name: 'Late Model Nationals', cls: 'late', tier: 6, price: 35000, worth: 50000, win: 10000, fund: 32000, laps: 15, k: 5.5, rounds: [['volusia', 'night', 'heavy'], ['charlotte', 'night', 'normal'], ['fairbury', 'dusk', 'slick'], ['cedar', 'night', 'normal'], ['lernerville', 'day', 'normal'], ['bristol', 'day', 'normal'], ['royal', 'dusk', 'slick'], ['eldora', 'night', 'normal']], say: 'The richest late model races in the country, ending at Eldora.' },
+  { id: 'sprint', name: 'Sprint Car Nationals', cls: 'sprint', tier: 6, price: 40000, worth: 50000, win: 12000, fund: 38000, laps: 15, k: 4.2, rounds: [['volusia', 'night', 'normal'], ['i55', 'night', 'normal'], ['husets', 'dusk', 'heavy'], ['eldora', 'night', 'slick'], ['grove', 'night', 'normal'], ['royal', 'dusk', 'normal'], ['lernerville', 'day', 'normal'], ['knoxville', 'night', 'normal']], say: 'The fastest cars on dirt, ending under the lights at Knoxville.' },
+];
+const BY = {}; for (const s of SERIES) BY[s.id] = s;
+/* top five in the points of any of these gets you into the next one */
+const NEED = { outlaw: ['box'], micro: ['outlaw'], midget: ['micro'], mod: ['midget'], late: ['midget', 'mod'], sprint: ['midget', 'mod'] };
+const PTS = [50, 46, 43, 41, 39, 37, 35, 33, 31, 29], HEAT = [5, 4, 3, 2, 1], SHARE = [1, .7, .54, .44, .37, .32, .28, .25, .22, .2], FUND = [1, .6, .4, .25, .15], GAP = [.018, .011, .005, 0, -.006, -.013, -.021, -.031, -.043];
+const BRANDS = ['Holler Shocks', 'Gumbo Fuel', 'Bullring Oil', 'Tear-Off Visors', 'Clay Co.', "Rusty's Towing", 'Pit Stop Diner', 'Loose Nut Tools'], STAGE = ['Qualifying', 'Heat race', 'Feature'], LEN = [.6, 1, 1.6];
+const PREP = { heavy: 'heavy, wet clay', normal: 'good clay', slick: 'dry, slick clay' }, TOD = { day: 'Day', dusk: 'Dusk', night: 'Night' }, nth = n => n + (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+let u, on = false, sf = null, sfKey = '';
+const C = () => u.S.cr, N = () => C().now, ser = () => BY[N().id];
+
+/* ---------- in and out: while the career is open the garage, the money and the car all belong to it ---------- */
+function enter() { if (!on) { on = true; u.S.wasCls = u.S.cls; } const n = C() && N(); u.S.cls = n ? BY[n.id].cls : C() ? C().last || 'box' : 'box'; }
+function leave() { if (on) { on = false; if (u.S.wasCls) u.S.cls = u.S.wasCls; delete u.S.wasCls; u.save(); } }
+/* the whole career is done once every series has a top five season in it. That wins the living camo paint, and it stays won even if a new career is started */
+const topped = () => C() ? SERIES.filter(s => (C().best[s.id] || 99) <= 5).length : 0, award = () => { if (u.S.alive || topped() < SERIES.length) return false; u.S.alive = 1; u.save(); return true; };
+const open = id => id == 'box' || (NEED[id] || []).some(k => (C().best[k] || 99) <= 5) || C().best[id], owned = id => !!C().own[BY[id].cls];
+const lapsOf = (s, stage) => { const L = max(4, round(s.laps * LEN[C().len])); return stage == 0 ? 2 : stage == 1 ? max(3, round(L * .5)) : L; };
+/* season standings, best first: i 0 is you, 1 and up are the rivals */
+const table = n => n.pts.map((p, i) => ({ i, p, w: n.wins[i], b: n.top[i] })).sort((a, b) => b.p - a.p || b.w - a.w || a.b - b.b || a.i - b.i);
+const drv = (n, i) => i ? n.drivers[i - 1] : { name: u.who(), num: u.S.num || '0', look: u.lookOf(BY[n.id].cls) };
+const plate = c => { const e = u.h('span', { class: 'plate' }); Game.plate(e, c); return e; };
+
+/* ---------- a season ---------- */
+function begin(id) {
+  const s = BY[id], cr = C(), n = 1 + (cr.runs[id] | 0), seed = cr.seed % 1e6 + SERIES.indexOf(s) * 7919, r = u.rng(seed * 31 + n * 101 + 7), D = u.bots(9, 1, seed); r(); r(); cr.runs[id] = n; cr.last = s.cls; cr.own[s.cls] = 1;
+  const g = [...GAP], r0 = u.rng(seed + 3); r0(); D.forEach(d => { d.gap = g.splice(floor(r0() * g.length), 1)[0] + (r() - .5) * .012; d.aggr = .2 + r() * .7; d.pref = r() * 1.1 - .6; delete d.skill; delete d.bi; delete d.k; });
+  cr.now = { id, n, round: 0, stage: 0, grid: null, drivers: D, pts: Array(10).fill(0), wins: Array(10).fill(0), top: Array(10).fill(99), log: [], sponsor: null, offers: offers(s, r), got: {} }; u.car(s.cls); enter(); u.save();
+}
+/* three ways to be paid by a sponsor for the season */
+function offers(s, r) {
+  const b = [...BRANDS], pull = () => b.splice(floor(r() * b.length), 1)[0], k = 1 + .15 * min(4, C().cups.length), m = x => max(20, round(s.win * x * k / 10) * 10);
+  return [{ t: 'flat', who: pull(), pay: m(.16) }, { t: 'five', who: pull(), pay: m(.34) }, { t: 'win', who: pull(), pay: m(.95) }];
+}
+const deal = o => o.t == 'flat' ? `${u.money(o.pay)} every race, wherever you finish` : o.t == 'five' ? `${u.money(o.pay)} for every top five` : `${u.money(o.pay)} for every feature win`, owed = (o, p) => !o ? 0 : o.t == 'flat' || o.t == 'five' && p <= 5 || o.t == 'win' && p == 1 ? o.pay : 0;
+/* how good the computer drivers are: skill is their pace, push how hard they lean on people, parts how much better or worse their cars are */
+const LEVELS = [
+  { name: 'Beginner', skill: .93, push: .4, parts: -1, say: 'Slow and polite. Good for learning the tracks and the car.' }, { name: 'Easy', skill: .985, push: .7, parts: -.5, say: 'They leave you room, and you can win with a car straight off the trailer.' }, { name: 'Normal', skill: 1.035, push: 1, parts: 0, say: 'An even fight if you keep the car upgraded.' },
+  { name: 'Hard', skill: 1.09, push: 1.25, parts: .3, say: 'Fast, and they race you hard for every spot.' }, { name: 'Expert', skill: 1.145, push: 1.45, parts: .6, say: 'Close to perfect laps. You need a good setup and clean corners.' }, { name: 'Legend', skill: 1.17, push: 1.7, parts: 1.3, say: 'Perfect laps, better parts and sharp elbows. You were warned.' }, { name: 'Matches you', say: 'Starts at Normal. They get faster when you win and ease off when you struggle.' }];
+const lvOf = o => LEVELS[o.ai] ? o.ai : [0, 2, 3, 4][o.diff] ?? 2, level = o => { const i = lvOf(o); if (LEVELS[i].skill) return LEVELS[i]; const x = clamp(o.auto ?? 2, 0, 5), a = LEVELS[floor(x)], b = LEVELS[min(5, floor(x) + 1)], k = x - floor(x), f = n => a[n] + (b[n] - a[n]) * k; return { skill: f('skill'), push: f('push'), parts: f('parts') }; };
+/* the setting itself, with a line under it that says what the choice means */
+const aiSet = o => { const say = () => LEVELS[lvOf(o)].say, p = u.h('p', { class: 'note', style: { margin: '4px 2px 14px' }, text: say() }); return [u.h('div', { class: 'list' }, u.opt('AI difficulty', LEVELS.map((x, i) => [i, x.name]), () => lvOf(o), v => o.ai = v, { stop: 1, after: () => { p.textContent = say(); if (o == C()) u.save(); } })), p]; };
+/* the rivals bolt on parts as the season goes, and come back stronger every year */
+function field(n) {
+  const s = BY[n.id], A = level(C()), base = A.skill * (1 + .004 * min(6, n.n - 1)), lv = clamp((n.n - 1) * .8 + n.round / (s.rounds.length - 1) * 1.4 + A.parts, 0, 3.4), up = {}; for (const k in Sim.UPGRADES) up[k] = min(Sim.UPGRADES[k].max, round(lv)); const k = Sim.buildCar(s.cls, up);
+  return n.drivers.map((d, i) => ({ ...d, bot: true, bi: i, k, skill: base * (1 + d.gap), aggr: min(1, d.aggr * A.push) }));
+}
+const bySkill = n => n.drivers.map((d, i) => ({ i: i + 1, v: d.gap + (random() - .5) * .03 })).sort((a, b) => b.v - a.v).map(x => x.i);
+
+/* ---------- a race day ---------- */
+function go() {
+  const n = N(), s = ser(), [track, tod, prep] = s.rounds[n.round], key = [n.id, n.n, n.round].join(); if (C().form == 1 && n.stage < 2) { n.stage = 2; const g = bySkill(n); g.splice(5, 0, 0); n.grid = g; }
+  Sim.setTrack(track); if (sfKey != key || !sf) { sf = new Sim.Surface(prep); sfKey = key; } u.setRun({ kind: 'career' }); const F = [u.me(s.cls), ...field(n)], S = u.S, late = n.stage == 2 && tod == 'dusk';
+  u.launch({ track, tod: late ? 'night' : tod, title: `${STAGE[n.stage]}, round ${n.round + 1}`, race: { cls: s.cls, help: u.HELP[S.o.help], damage: 1, caution: 1, rub: S.o.rub ?? 1, mode: n.stage ? 'race' : 'qualify', laps: lapsOf(s, n.stage), prep, surface: sf, entries: n.stage ? n.grid.map(i => F[i]) : [F[0]] } });
+}
+function qualified(n, best) {
+  const s = ser(), a = Sim.aiLap(s.cls, level(C()).skill), list = [{ i: 0, t: best || a * 1.4 }, ...n.drivers.map((d, j) => ({ i: j + 1, t: a * (1 - d.gap * .8 + (random() - .4) * .02) }))].sort((x, y) => x.t - y.t), ids = list.map(x => x.i); n.grid = [...ids.slice(0, 4).reverse(), ...ids.slice(4)]; n.stage = 1; n.got = { pole: ids[0] }; n.pts[ids[0]] += 3; return list;
+}
+function heatDone(n, ids) { ids.slice(0, 5).forEach((i, p) => n.pts[i] += HEAT[p]); n.got.heat = ids.indexOf(0) + 1; n.grid = ids; n.stage = 2; }
+/* the feature pays the bills. gave: you parked it, so no money */
+function featureDone(n, ids, dmg, gave) {
+  const s = ser(), cr = C(), p = ids.indexOf(0) + 1, before = table(n).findIndex(x => !x.i) + 1; ids.forEach((i, q) => { n.pts[i] += PTS[q]; n.top[i] = min(n.top[i], q + 1); }); n.wins[ids[0]]++;
+  const purse = gave ? 0 : round(s.win * SHARE[p - 1] * Shop.pay(u.S.shop) / 10) * 10, spon = gave ? 0 : owed(n.sponsor, p), fix = min(cr.cash + purse + spon, round(clamp(dmg, 0, 1) * s.worth * .06 / 10) * 10); cr.cash += purse + spon - fix; cr.earned += purse + spon; cr.starts++; if (p == 1) cr.wins++; if (p <= 5) cr.fives++; if (lvOf(cr) == 6 && !gave) cr.auto = clamp((cr.auto ?? 2) + (p == 1 ? .4 : p < 4 ? .15 : p < 7 ? 0 : p < 9 ? -.2 : -.35), 0, 5);
+  const got = { ...n.got, p, purse, spon, fix, before, after: table(n).findIndex(x => !x.i) + 1, track: s.rounds[n.round][0], round: n.round, win: drv(n, ids[0]).name, gave }; n.log.push({ p, t: got.track }); n.got = {}; n.grid = null; n.stage = 0; n.round++; sf = null;
+  if (n.round >= s.rounds.length) got.end = finish(n, s); u.save(); return got;
+}
+function finish(n, s) {
+  const cr = C(), T = table(n), pos = T.findIndex(x => !x.i) + 1, fund = round(s.fund * (FUND[pos - 1] || 0) / 10) * 10, was = SERIES.filter(x => open(x.id)).map(x => x.id); cr.cash += fund; cr.earned += fund; cr.best[s.id] = min(cr.best[s.id] || 99, pos); if (pos == 1) cr.cups.push([s.id, n.n]); cr.hist.push([s.id, n.n, pos, n.pts[0], n.wins[0]]); if (cr.hist.length > 40) cr.hist.shift(); cr.now = null; const won = award();
+  return { n, s, T, pos, fund, won, fresh: SERIES.filter(x => open(x.id) && !was.includes(x.id)) };
+}
+/* called when a career race is over */
+function ended(race) {
+  const m = race.me, n = N(), s = ser(), S = u.S; u.setOver(true); u.best(m, s.cls);
+  if (n.stage == 0) {
+    const list = qualified(n, m.best), q = list.findIndex(x => !x.i) + 1; Game.end(); u.save();
+    return u.open('results', { race, title: `Qualified ${q} of ${list.length}`, rows: list.map((x, i) => u.h('tr', { class: x.i ? '' : 'me' }, u.h('td', { text: i + 1 }), u.h('td', {}, plate(drv(n, x.i))), u.h('td', { text: drv(n, x.i).name }), u.h('td', { text: x.i || m.best ? u.time(x.t) : 'No time' }), u.h('td', { text: n.grid.indexOf(x.i) + 1 }))), extra: (q == 1 ? 'Fast time is worth 3 points. ' : '') + 'The fastest four start the heat in reverse order.', label: 'Run the heat', next: next, garage: shop });
+  }
+  const ids = race.order().map(c => c.you ? 0 : c.bi + 1), p = ids.indexOf(0) + 1; Input.driving = false; document.getElementById('hud').hidden = true; while (Game.cam != 'Trackside') Game.cycleCam(); Game.say('');
+  const out = f => () => { u.restoreCam(); u.setOver(false); Game.end(); f(); };
+  if (n.stage == 1) { heatDone(n, ids); u.save(); return u.clip(race, () => u.open('results', { race, title: p == 1 ? 'You won the heat' : 'Heat race, P' + p, extra: p <= 5 ? `Worth ${HEAT[p - 1]} ${HEAT[p - 1] == 1 ? 'point' : 'points'}. You start the feature where you finished.` : 'You start the feature where you finished.', label: 'On to the feature', next: out(go), garage: out(shop) })); }
+  const got = featureDone(n, ids, m.dmg); u.finale(race, p, { race, title: p == 1 ? 'You won the feature' : 'Finished P' + p, pay: got.purse, label: 'Points and money', next: out(() => u.open('crRound', { got, n, s })) });
+}
+const next = () => { u.setOver(false); go(); }, shop = () => { u.setOver(false); u.open('garage', { tab: 'tune', cr: 1, from: () => u.open('career') }); };
+/* parking it in the middle of a session: that session goes down as last */
+function quit() {
+  const n = N(), s = ser(); Game.end(); u.touchUI(); u.setOver(false);
+  if (n.stage == 0) { qualified(n, 0); u.save(); u.toast('No time. You start the heat at the back'); return u.open('career'); }
+  const ids = [...bySkill(n), 0]; if (n.stage == 1) { heatDone(n, ids); u.save(); u.toast('Heat over. You start the feature last'); return u.open('career'); }
+  const got = featureDone(n, ids, 0, true); u.open('crRound', { got, n, s });
+}
+
+/* ---------- screens ---------- */
+const hub = () => u.open('career'), sect = (t, ...k) => [u.h('div', { class: 'cols h' }, u.h('h3', { text: t })), ...k];
+const standings = (n, few) => { const T = table(n), me = T.findIndex(x => !x.i), h = u.h; return h('table', { class: 'crT' }, h('thead', {}, h('tr', {}, ['', 'Car', 'Driver', 'Wins', 'Points'].map(t => h('th', { text: t })))), h('tbody', {}, T.map((x, k) => few && k > 4 && Math.abs(k - me) > 1 ? null : h('tr', { class: x.i ? '' : 'me' }, h('td', { text: k + 1 }), h('td', {}, plate(drv(n, x.i))), h('td', { text: drv(n, x.i).name }), h('td', { text: x.w || '' }), h('td', { text: x.p }))))); };
+const lens = [[0, 'Short'], [1, 'Normal'], [2, 'Long']], forms = [[0, 'Qualify, heat and feature'], [1, 'Just the feature']];
+const options = o => [u.wallDrag(),u.opt('Race days', forms, () => o.form, v => o.form = v), u.opt('Race length', lens, () => o.len, v => o.len = v, { stop: 1 }), u.opt('Driving help', u.HN.map((x, i) => [i, x]), () => u.S.o.help, v => u.S.o.help = v, { stop: 1 })];
+/* the outline of the track, filling its box */
+const big = e => { const r = e.firstChild, a = k => +r.getAttribute(k), p = a('stroke-width') / 2 + 2; e.setAttribute('viewBox', `${a('x') - p} ${a('y') - p} ${a('width') + p * 2} ${a('height') + p * 2}`); return e; };
+let fresh = null;
+const screens = {
+  career() {
+    const h = u.h, menu = u.menu, home = () => u.open('home'); menu.className = 'wide';
+    if (!C()) {
+      const o = fresh ||= { diff: u.S.o.diff, ai: [0, 2, 3, 4][u.S.o.diff] ?? 2, form: 0, len: 1 }, box = (n, k, m, ph) => { const e = h('input', { maxlength: m, value: u.S[k], placeholder: ph, 'aria-label': n, autocomplete: 'off', spellcheck: 'false' }); e.addEventListener('input', () => { u.S[k] = e.value.replace(/[^\p{L}\p{N} .'&-]/gu, '').slice(0, m); u.save(); }); return h('label', { class: 'field' }, n, e); };
+      u.head('Career', home); u.body(h('p', { class: 'lead', text: 'Start with a box stock kart and $800. Race whole seasons for points, win money, find sponsors, and buy your way up to late models and sprint cars.' }), h('div', { class: 'list' }, box('Your name', 'name', 14, 'Your name'), box('Car number', 'num', 3, '48')), ...sect('How you want to race'), ...aiSet(o), h('div', { class: 'list' }, options(o)), h('p', { class: 'note', text: 'Career has its own money and its own cars. What you have in single races stays as it is.' }));
+      return u.foot(u.btn('Start my career', () => { u.S.cr = { v: 1, seed: 1 + floor(random() * 1e6), cash: 800, earned: 0, cars: {}, own: {}, best: {}, runs: {}, cups: [], hist: [], now: null, last: 'box', starts: 0, wins: 0, fives: 0, ...o }; fresh = null; begin('box'); u.open('crSponsor'); }, 'go'));
+    }
+    const cr = C(), n = N(); if (!n) return screens.crSeries(1); if (!n.sponsor) return screens.crSponsor(); const s = ser(), [track, tod, prep] = s.rounds[n.round], t = TRACKS[track], T = table(n), at = T.findIndex(x => !x.i) + 1, L = lapsOf(s, 2);
+    u.head(s.name, home, u.cash()); u.body(h('div', { class: 'crTop' }, h('div', {}, h('small', { text: `Season ${n.n}, round ${n.round + 1} of ${s.rounds.length}${n.round == s.rounds.length - 1 ? ', the finale' : ''}` }), h('b', { text: t.name }), h('p', { text: `${t.place}. ${TOD[tod]}, ${PREP[prep]}. ${L}-lap feature pays ${u.money(s.win)} to win.` }), cr.form == 0 && h('ol', { class: 'crDay' }, STAGE.map((x, i) => h('li', { class: i < n.stage ? 'done' : i == n.stage ? 'now' : '', text: x })))), big(u.shape(t))),
+      ...sect('Your rivals'), ...aiSet(cr), ...sect(n.round ? `Points: you are ${nth(at)}${at > 1 ? `, ${T[0].p - T[at - 1].p} behind` : ''}` : 'Points', standings(n, 1)),
+      h('div', { class: 'list', style: { marginTop: '14px' } }, u.item('Garage', `Tune, upgrade and paint your ${CLASSES[s.cls].name.toLowerCase()}`, shop), u.item('Season schedule', n.log.length ? `Your finishes so far: ${n.log.map(x => nth(x.p)).join(', ')}` : `${s.rounds.length} rounds, ${u.money(s.fund)} to the champion`, () => u.open('crPlan', { id: s.id })), u.item(`Sponsor: ${n.sponsor.who}`, deal(n.sponsor), () => u.toast('Signed for the whole season. New offers come next year')), u.item('Career record and options', `${cr.wins} ${cr.wins == 1 ? 'win' : 'wins'}, ${cr.cups.length} ${cr.cups.length == 1 ? 'championship' : 'championships'}`, () => u.open('crBook'))));
+    u.foot(u.btn(cr.form == 1 || n.stage == 2 ? 'Run the feature' : n.stage ? 'Run the heat' : 'Go qualify', go, 'go'));
+  },
+  /* the ladder: every series, what it takes to get in */
+  crSeries(top) {
+    const h = u.h, cr = C(), n = N(); u.menu.className = 'wide'; u.head(n ? 'All series' : 'Pick your next season', n ? hub : () => u.open('home'), u.cash());
+    u.body(h('div', { class: 'list crL' }, SERIES.map(s => { const o = open(s.id), b = cr.best[s.id], need = (NEED[s.id] || []).map(k => BY[k].name).join(' or the '), pic = h('canvas', { width: 320, height: 190, 'aria-hidden': 'true' }), e = h('button', { class: 'item' + (o ? '' : ' shut'), 'data-k': s.id, on: { click: () => o ? u.open('crPlan', { id: s.id, pick: 1 }) : u.toast(`Finish top five in the ${need} first`) } }, pic, h('span', {}, h('b', { text: s.name }), h('small', { text: !o ? `Locked. Finish top five in the ${need}` : b ? `Best season: ${b == 1 ? 'champion' : nth(b)}. ${s.say}` : s.say })), h('span', { class: 'side', text: n && n.id == s.id ? 'Racing now' : !o ? '' : owned(s.id) ? 'You own the car' : s.price ? u.money(s.price) : 'Free car' })); Game.thumb(s.cls, u.lookOf(s.cls), pic); return e; })), h('p', { class: 'note', text: u.S.alive ? 'Career complete. The Living camo paint is in the garage, under Paint.' : `Finish top five in all seven series to win the Living camo paint. ${topped()} of ${SERIES.length} done so far.` }));
+    if (!n) u.foot(u.btn('Garage', () => u.open('garage', { tab: 'tune', cr: 1, from: hub })), u.btn('Career record and options', () => u.open('crBook')));
+  },
+  /* one series: the schedule, the money, and the way in */
+  crPlan({ id, pick }) {
+    const h = u.h, s = BY[id], cr = C(), n = N(), mine = n && n.id == id, bk = pick ? () => u.open('crSeries') : hub, have = owned(id), short = have ? 0 : s.price - cr.cash; u.menu.className = 'wide'; u.head(s.name, bk, u.cash());
+    u.body(h('p', { class: 'lead', text: s.say }), h('table', {}, h('thead', {}, h('tr', {}, ['', 'Track', 'When', 'Clay', mine ? 'You' : 'To win'].map(t => h('th', { text: t })))), h('tbody', {}, s.rounds.map(([t, d, p], i) => h('tr', { class: mine && i == n.round ? 'me' : '' }, h('td', { text: i + 1 }), h('td', { text: TRACKS[t].name }), h('td', { text: TOD[d] }), h('td', { text: { heavy: 'Heavy', normal: 'Good', slick: 'Slick' }[p] }), h('td', { text: mine ? n.log[i] ? nth(n.log[i].p) : '' : u.money(s.win) }))))), h('p', { class: 'note', text: `The champion gets ${u.money(s.fund)}, and the top five in points all get paid. Points: 50 for a win down to 29 for last, up to 5 for the heat, and 3 for fast time.` }));
+    if (mine) return u.foot(u.btn('Back', hub, 'go'), u.btn('Quit this season', e => { const b = e.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Really quit? No points money'; return; } cr.now = null; u.save(); hub(); }));
+    if (n) return u.foot(u.btn(`Finish the ${ser().name} first`, hub, 'go'));
+    u.foot(u.btn(short > 0 ? `You need ${u.money(short)} more` : have ? 'Enter the season' : s.price ? `Buy the ${CLASSES[s.cls].name.toLowerCase()} for ${u.money(s.price)}` : 'Enter the season', () => { if (short > 0) return u.toast('Run another season in a car you own to save up'); if (!have) cr.cash -= s.price; begin(id); Sound.tick(1); u.open('crSponsor'); }, 'go'));
+  },
+  crSponsor() {
+    const h = u.h, n = N(); if (!n || n.sponsor) return screens.career(); u.menu.className = 'wide'; u.head('Pick a sponsor', () => u.open('home'), u.cash());
+    u.body(h('p', { class: 'lead', text: `Three offers came in for the ${ser().name}. You are signed for the whole season, so back yourself or play it safe.` }), h('div', { class: 'list' }, n.offers.map((o, i) => { const e = u.item(o.who, deal(o), () => { n.sponsor = o; delete n.offers; u.save(); Sound.tick(1); hub(); }, ['Steady', 'Fair', 'Bold'][i]); if (!i) u.first(e); return e; })));
+  },
+  crRound({ got, n, s }) {
+    const h = u.h, line = (a, b, c) => h('tr', {}, h('td', { text: a }), h('td', { text: b, class: c || '' })), M = u.money, all = got.purse + got.spon - got.fix, go2 = () => got.end ? champs(got.end) : hub(), pts = PTS[got.p - 1] + (got.heat && got.heat <= 5 ? HEAT[got.heat - 1] : 0) + (got.pole === 0 ? 3 : 0), mv = got.before - got.after; u.menu.className = 'wide'; u.head(`Round ${got.round + 1}: ${TRACKS[got.track].name}`, go2, u.cash());
+    u.body(h('p', { class: 'lead', text: got.gave ? `You parked it. ${got.win} won the feature.` : got.p == 1 ? 'You won it. The whole pit area knows your number now.' : `You finished ${nth(got.p)}. ${got.win} won the feature.` }), h('div', { class: 'crTwo' }, h('table', {}, h('tbody', {}, line('Feature', `${PTS[got.p - 1]} points`), got.heat ? line(`Heat, ${nth(got.heat)}`, got.heat <= 5 ? `${HEAT[got.heat - 1]} ${HEAT[got.heat - 1] == 1 ? 'point' : 'points'}` : 'No points') : null, got.pole === 0 ? line('Fast time', '3 points') : null, line('Today', `${pts} points`, 'sum'))), h('table', {}, h('tbody', {}, line('Race winnings', M(got.purse)), line(`${n.sponsor.who}`, M(got.spon)), line('Fixing the car', got.fix ? '-' + M(got.fix) : 'No damage'), line('Today', (all < 0 ? '-' : '') + M(Math.abs(all)), 'sum')))),
+      ...sect(`Points: you are ${nth(got.after)}${mv > 0 && got.round ? `, up ${mv}` : mv < 0 && got.round ? `, down ${-mv}` : ''}`, standings(n)));
+    u.foot(u.btn(got.end ? 'See the final points' : 'Next round', go2, 'go'), !got.end && u.btn('Garage', shop));
+  },
+  crEnd({ end }) {
+    const h = u.h, { n, s, T, pos, fund, fresh, won } = end, paint = () => { u.open('garage', { tab: 'paint', cr: 1, from: hub }); u.menu.querySelector('.body').scrollTop = 0; u.menu.querySelector('[data-k=live]').focus({ preventScroll: true }); }; u.menu.className = 'wide'; u.head(pos == 1 ? 'Champion!' : `${nth(pos)} in the points`, hub, u.cash()); const champ = drv(n, T[0].i).name;
+    u.body(h('p', { class: 'lead', text: `${pos == 1 ? `You won the ${s.name}` : `${champ} won the ${s.name}`}${fund ? `. Your share of the points money is ${u.money(fund)}.` : '. Only the top five share the points money.'}` }), won ? h('p', { class: 'crNew', text: 'Career complete! You finished top five in every series, so the Living camo paint is yours. It works on every car, in and out of the career.' }) : null, fresh.length ? h('p', { class: 'crNew', text: `New: you can now race the ${fresh.map(x => x.name).join(' and the ')}.` }) : pos > 5 ? h('p', { class: 'note', text: 'Finish top five in the points to move up. Your car and everything on it carries over to the next season.' }) : null, standings(n)); won ? u.foot(u.btn('Paint my car', paint, 'go'), u.btn('Pick your next season', hub)) : u.foot(u.btn('Pick your next season', hub, 'go'));
+  },
+  crBook() {
+    const h = u.h, cr = C(), row = (a, b) => h('tr', {}, h('td', { text: a }), h('td', { text: b })); u.menu.className = 'wide'; u.head('Career record', hub, u.cash());
+    u.body(h('table', { class: 'crB' }, h('tbody', {}, row('Features run', cr.starts), row('Wins', cr.wins), row('Top fives', cr.fives), row('Money won', u.money(cr.earned)), row('Championships', cr.cups.length ? cr.cups.map(([id]) => BY[id].name).join(', ') : 'None yet'), row('Living camo paint', u.S.alive ? 'Won' : `Top five in ${topped()} of ${SERIES.length} series`))),
+      cr.hist.length ? sect('Past seasons', h('table', {}, h('tbody', {}, [...cr.hist].reverse().map(([id, n, p, pts, w]) => h('tr', {}, h('td', { text: BY[id].name }), h('td', { text: `Season ${n}` }), h('td', { text: p == 1 ? 'Champion' : nth(p) }), h('td', { text: `${w} ${w == 1 ? 'win' : 'wins'}` })))))) : null, ...sect('Options', ...aiSet(cr), h('div', { class: 'list' }, options(cr))), h('div', { class: 'list' }, u.item('See every series', 'What each one pays and what it takes to get in', () => u.open('crSeries'))),
+      h('p', { class: 'note' }, u.btn('Start a new career', e => { const b = e.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Really erase this career?'; return; } delete u.S.cr; sf = null; u.save(); hub(); }))); u.foot(u.btn('Back', hub, 'go'));
+  },
+};
+function champs(end) {
+  const { n, s, T, pos } = end, top = T.slice(0, 3).map(x => { const d = drv(n, x.i); return { name: d.name, num: d.num, look: d.look, cls: s.cls, you: !x.i }; }), nextUp = () => { try { Game.dropPodium(); } catch (e) {} Game.end(); u.open('crEnd', { end }); }; u.menu.hidden = true; Game.hideShow();
+  try { Game.podium(top); } catch (e) { return u.open('crEnd', { end }); } Sound.cheer(6); u.open('podium', { top, p: pos, title: s.name + ' champion', next: nextUp });
+}
+return {
+  SERIES, init(x) { u = x; if (u.S.wasCls) { u.S.cls = u.S.wasCls; delete u.S.wasCls; } award(); return screens; }, enter, leave, ended, quit, get on() { return on; }, reset() { on = false; sf = null; fresh = null; },
+  get partK() { const s = SERIES.find(s => s.cls == u.S.cls); return s ? s.k : 1; },
+  get sub() { const c = C(); return !c ? 'Start in karts, move up' : c.now ? `${BY[c.now.id].name}, round ${c.now.round + 1}` : 'Pick your next season'; },
+  get left() { return `Finish top five in all ${SERIES.length} career series to unlock it (${topped()} of ${SERIES.length} done)`; },
+  begin, featureDone, qualified, heatDone, table, bySkill, field,
+};
+})();

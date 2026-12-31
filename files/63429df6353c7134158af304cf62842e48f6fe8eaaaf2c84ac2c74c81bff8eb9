@@ -1,0 +1,77 @@
+/* The dev menu: the ` key (left of 1) or F2 opens it over whatever is on screen, and the game keeps running behind it.
+   Anything that changes how a car drives stays switched off in online races, so it is never unfair to the others there. */
+(function (root) {
+'use strict';
+const { sin, cos, PI, max, min, round, floor, hypot, abs } = Math, S = () => UI.S, race = () => Game.live && Game.race && !Intro.on ? Game.race : null, own = () => { const r = race(); return r && !r.o.online && r.me ? r : null; }, going = () => { const r = own(); return r && r.phase == 'green' && !r.me.done ? r : null; };
+const set = { pw: 1, mu: 1, slow: 1, tough: false, auto: false, nums: false, hud: true, fly: false }; let box = null, on = false, last = null, base = null, numT = 0, stats = null, drawn = '';
+const el = (tag, c, p, t) => { const e = document.createElement(tag); if (c) e.className = c; if (t != null) e.textContent = t; p && p.append(e); return e; };
+const mark = () => { const r = own(); if (r) r.dev = true; }, tell = t => UI.toast(t);
+
+/* the car settings last until you change them, through every offline race */
+function apply() {
+  const r = race(), m = r && r.me; if (r != last) { last = r; base = m ? { k: m.k, pw: m.k.pw, mu: m.k.mu, vt: m.vt, tough: m.tough } : null; if (!r && set.fly) fly(false); if (set.auto && !r) set.auto = false; }
+  const ok = !!own(); if (m && base) { const p = ok ? set.pw : 1, u = ok ? set.mu : 1; m.k.pw = base.pw * p; m.vt = base.vt * Math.cbrt(p); m.k.mu = base.mu * u; m.tough = ok && set.tough ? 0 : base.tough; if (ok) { m.auto = set.auto || set.fly ? 1 : 0; if (p != 1 || u != 1 || set.slow != 1 || m.auto || set.tough) r.dev = true; } }
+  if (!Intro.on) Game.slow = ok ? set.slow : 1;
+}
+
+/* fly around with WASD, Q and E, or both sticks */
+const C = { x: 0, y: 0, z: 0, a: 0, p: 0 }; let drag = null;
+function fly(v) {
+  if (v) { const r = own(); if (!r) return tell('The free camera works in offline races'); const c = Game.camera, d = new THREE.Vector3(); c.getWorldDirection(d); Object.assign(C, { x: c.position.x, y: c.position.y, z: c.position.z, a: Math.atan2(d.x, d.z), p: Math.asin(max(-1, min(1, d.y))) }); set.fly = true; Input.driving = false; Game.shot = shot; Game.tip('WASD or the left stick moves, Q and E go down and up, Shift is faster. Drag the mouse or use the right stick to look'); }
+  else { set.fly = false; if (Game.shot == shot) Game.shot = null; if (race() && !Game.paused) Input.driving = true; }
+}
+function shot(dt, vis, cam) {
+  const k = c => Input.key(c) ? 1 : 0, [lx, ly] = Input.look, st = Input.kind == 'pad' ? Input.stick : { x: 0, y: 0 }, f = k('KeyW') - k('KeyS') + st.y, r = k('KeyD') - k('KeyA') + st.x, u = k('KeyE') - k('KeyQ'), v = (k('ShiftLeft') || Input.gas > .3 ? 45 : 14) * dt; C.a -= lx * dt * 1.8; C.p = max(-1.5, min(1.5, C.p + ly * dt * 1.4));
+  const cp = cos(C.p); C.x += (sin(C.a) * cp * f - cos(C.a) * r) * v; C.z += (cos(C.a) * cp * f + sin(C.a) * r) * v; C.y = max(.25, C.y + (sin(C.p) * f + u) * v); cam.position.set(C.x, C.y, C.z); cam.up.set(0, 1, 0); cam.fov = 60; cam.near = .2; cam.lookAt(C.x + sin(C.a) * cp, C.y + sin(C.p), C.z + cos(C.a) * cp); cam.updateProjectionMatrix(); return vis.find(q => q.c == Game.race.me) || vis[0];
+}
+addEventListener('pointerdown', e => { if (set.fly && e.target.id == 'view') drag = [e.clientX, e.clientY]; }); addEventListener('pointerup', () => drag = null); addEventListener('pointermove', e => { if (!drag || !set.fly) return; C.a += (e.clientX - drag[0]) * .004; C.p = max(-1.5, min(1.5, C.p + (e.clientY - drag[1]) * .004)); drag = [e.clientX, e.clientY]; });
+
+/* ---------- what the buttons do ---------- */
+const money = n => { S().cash += n; UI.save(); tell(`You have $${round(S().cash).toLocaleString('en-US')}`); if (['home', 'garage'].includes(UI.cur)) UI.redo(); };
+const parts = (ids, full) => { for (const id of ids) { const c = S().cars[id] ??= { up: {}, su: {}, look: { c1: '#d8261c', c2: '#f4f4f0', c3: '#131313', scheme: 'Stripes', wheel: '#d6dade' } }; for (const n in Sim.UPGRADES) c.up[n] = full ? Sim.UPGRADES[n].max : 0; } UI.save(); tell(full ? 'Every upgrade is on. Racing now? It counts from the next race' : 'Back to stock parts'); if (['home', 'garage'].includes(UI.cur)) UI.redo(); };
+const near = () => { const r = own(); if (!r) return null; const L = r.order().filter(c => !c.out && !c.done), i = L.indexOf(r.me); return L[i - 1] || L[i + 1] || null; };
+async function visit(p) {
+  if (Net.status == 'room') return tell('Leave the online room first'); show(false); if (!Hangout.on) { if (race()) { fly(false); Game.end(); } UI.close(); await UI.hangout(); if (!Hangout.on) return; } else if (UI.cur) { UI.close(); Hangout.resume(); } Hangout.go(p);
+}
+const A = {
+  last() { const r = going(); mark(); const n = max(...r.cars.filter(c => !c.out).map(c => c.lap)); r.o.laps = r.laps = max(1, n); Game.say('Last lap', 2); },
+  win() { const r = going(), m = r.me; mark(); m.done = min(r.clock, ...r.cars.filter(c => c.done).map(c => c.done)) - .001; m.laps = r.o.laps; r.events.push('finish'); show(false); },
+  yellow() { mark(); going().yellow(); },
+  fix() { const r = own(), m = r.me; mark(); m.dmg = 0; m.pull = 0; m.wingOff = false; if (m.tumble) r.reset(m); tell('Good as new'); },
+  flip() { const c = near(); if (!c) return tell('Nobody is close by'); mark(); c.vz = 5; c.rollv = 6; c.flip(); tell(`${c.name} is going over`); },
+  park() { const r = own(); mark(); const p = r.vc * .3; r.cars.forEach(c => { if (c != r.me && !c.done) { c.skill = c.skill0 ? c.skill0 : (c.skill0 = c.skill, .45); if (c.skill != .45) c.skill0 = 0; } }); tell(r.cars.some(c => c.skill == .45) ? 'The others are slowing down' : 'The others are back up to speed'); },
+};
+const steps = (list, k) => ({ list, k });
+const LAYOUT = [
+  ['This race', own, 'Works in offline races', [
+    ['Go to the last lap', A.last, going], ['Win it now', A.win, () => going() && Game.race.o.mode == 'race'], ['Throw a caution', A.yellow, () => going() && Game.race.o.mode == 'race'], ['Fix my car', A.fix], ['Flip the nearest car', A.flip, going], ['Slow the others down', A.park, going],
+  ]],
+  ['My car', () => 1, '', [
+    ['Power', steps([.5, .75, 1, 1.5, 2, 3], 'pw')], ['Grip', steps([.5, .75, 1, 1.25, 1.5, 2], 'mu')], ['Game speed', steps([.1, .25, .5, 1, 1.5, 2], 'slow')], ['No damage', 'tough'], ['Drive for me', 'auto', own],
+  ]],
+  ['Money and parts', () => 1, '', [['Add $1,000', () => money(1000)], ['Add $10,000', () => money(10000)], ['Add $100,000', () => money(100000)], ['Max out this car', () => parts([S().cls], 1)], ['Max out every car', () => parts(Object.keys(Sim.CLASSES), 1)], ['This car back to stock', () => parts([S().cls], 0)]]],
+  ['Go to', () => 1, '', [['The Red Clay Casino', () => visit('hall')], ['Game room', () => visit('room')], ['Front doors', () => visit('lot')], ['Drag strip', () => visit('strip')], ...Midway.GAMES.map(g => [g.name, () => visit(g.id)])]],
+  ['View', () => 1, '', [['Show the numbers', 'nums'], ['Race display', 'hud'], ['Free camera', () => { fly(!set.fly); draw(); }, own, () => set.fly]]],
+];
+const flipSet = k => { set[k] = !set[k]; if (k == 'hud') document.body.classList.toggle('nohud', !set.hud); if (k == 'nums') { stats.hidden = !set.nums; numbers(); } apply(); draw(); };
+
+function build() {
+  box = el('aside', '', document.body); box.id = 'dev'; box.hidden = true; box.setAttribute('aria-label', 'Dev menu'); const h = el('header', '', box); el('h2', '', h, 'Dev menu'); const x = el('button', '', h, 'Close'); x.onclick = () => show(false); stats = el('pre', '', document.body); stats.id = 'devnums'; stats.hidden = true;
+  const b = el('div', 'devb', box); for (const [t, when, why, rows] of LAYOUT) { const s = el('section', '', b); el('h3', '', s, t); s.when = when; if (why) s.why = el('p', '', s, why); const g = el('div', 'devg', s); s.rows = rows.map(([name, act, ok, pressed]) => { let e;
+    if (act.list) { e = el('div', 'devs', g); el('span', '', e, name); const lo = el('button', '', e, '−'), v = el('b', '', e), hi = el('button', '', e, '+'), go = d => { const i = act.list.indexOf(set[act.k]) + d; if (act.list[i] == null) return; set[act.k] = act.list[i]; apply(); draw(); }; lo.setAttribute('aria-label', name + ' down'); hi.setAttribute('aria-label', name + ' up'); lo.onclick = () => go(-1); hi.onclick = () => go(1); e.draw = () => { v.textContent = set[act.k] * 100 + '%'; lo.disabled = set[act.k] == act.list[0]; hi.disabled = set[act.k] == act.list[act.list.length - 1]; }; }
+    else { e = el('button', typeof act == 'string' ? 'tog' : '', g, name); e.onclick = () => { if (ok && !ok()) return; typeof act == 'string' ? flipSet(act) : act(); if (on) draw(); }; e.draw = () => { e.disabled = !!(ok && !ok() || !when()); const p = typeof act == 'string' ? set[act] : pressed ? pressed() : null; if (p != null) e.setAttribute('aria-pressed', !!p); }; } return e; }); }
+  el('p', 'devf', b, 'Power, grip, speed and damage do nothing in online races. Laps driven with them on do not count as records.');
+  box.addEventListener('click', () => { const a = document.activeElement; if (a && box.contains(a)) a.blur(); });      // so Space and Enter go back to the game
+}
+function draw() { for (const s of box.querySelectorAll('section')) { const ok = !!s.when(); s.classList.toggle('dim', !ok); if (s.why) s.why.hidden = ok; for (const e of s.rows) e.draw(); } }
+function show(v) { if (!box) build(); on = v; box.hidden = !v; if (v) draw(); }
+function numbers() {
+  const s = Game.stats, i = Game.R ? Game.R.info.render : {}, r = race(), m = r && r.me, L = [`${s.fps || '–'} fps, ${(s.ms || 0).toFixed(1)} ms`, `${i.calls} draws, ${round(i.triangles / 1000)}k triangles`, `${['Low', 'Medium', 'High'][Game.q]} graphics, ${round(s.scale * 100)}% sharpness`];
+  if (m) L.push('', `${round(m.v * 2.237)} mph, lap ${m.lap} of ${r.o.laps}`, `Slide ${round(abs(m.beta || 0) * 180 / PI)}°, wheelspin ${(m.spin || 0).toFixed(2)}`, `Damage ${round(m.dmg * 100)}%`, `Dirt grip ${round(r.surface.at(r.surface.tack, m.s, m.d) * 100)}%`, `Track spot ${round(m.s)} m, ${m.d.toFixed(1)} m across`, `Phase ${r.phase}, cautions ${r.cauN}`); else if (Hangout.on && Hangout.where) { const w = Hangout.where; L.push('', `Spot ${w.x.toFixed(1)}, ${w.z.toFixed(1)}`); }
+  if (Net.status == 'room') L.push('', `Online room ${Net.code}, ${Net.players.length} people`); stats.textContent = L.join('\n');
+}
+addEventListener('keydown', e => { if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || !(e.code == 'Backquote' || e.code == 'F2') || Intro.on || /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return; e.preventDefault(); e.stopImmediatePropagation(); show(!on); }, true);
+addEventListener('keydown', e => { if (on && e.code == 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); show(false); } }, true);
+let seen = ''; (function loop() { requestAnimationFrame(loop); if (!Game.R) return; apply(); if (on) { const k = [!!own(), !!going(), set.fly].join(); if (k != seen) { seen = k; draw(); } } if (set.nums && (numT = (numT + 1) % 12) == 0) numbers(); })();
+root.Dev = { show, set, get on() { return on; }, A, visit, fly, apply };
+})(this);

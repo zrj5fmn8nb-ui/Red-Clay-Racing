@@ -1,0 +1,232 @@
+/* The casino corner in the Red Clay Casino. Race money buys chips at the cashier machine. Chips never turn back into money, and the house hands out a few more when you run dry.
+   Every game draws on a 240 x 320 screen and steps 60 times a second, like the arcade cabinets. */
+(function (root) {
+'use strict';
+const { sin, cos, PI, min, max, abs, floor, round, random, hypot, exp, log } = Math, W = 240, H = 320, A = root.Arcade, { text, fill, TXT, BIG } = A, clamp = (v, a, b) => max(a, min(b, v)), mix = (a, b, k) => a + (b - a) * k, pick = l => l[floor(random() * l.length)];
+const BETS = [10, 25, 50, 100, 250, 500, 1000], GIFT = 1000, num = n => round(n).toLocaleString('en-US'), T2 = (g, t, x, y, s, c = '#fff', a = 'center') => text(g, t, x, y, s, c, a, TXT);
+let mute = false; const beep = (f, l = .06, v = .05, t = 'triangle', d = 0, to) => !mute && Sound.tone(f, l, v, t, d, to), thud = (...a) => !mute && Sound.thud(...a), chime = n => { for (let i = 0; i < n; i++) beep([523, 659, 784, 1047, 1319, 1568][i % 6] * (i > 5 ? 1.5 : 1), .12, .05, 'triangle', i * .07); };
+const disc = (g, x, y, r, c) => { g.fillStyle = c; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }, rr = (g, x, y, w, h, r, c, s, lw = 1.5) => { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); if (c) { g.fillStyle = c; g.fill(); } if (s) { g.strokeStyle = s; g.lineWidth = lw; g.stroke(); } };
+const grad = (g, x0, y0, x1, y1, ...c) => { const e = g.createLinearGradient(x0, y0, x1, y1); c.forEach((v, i) => e.addColorStop(i / (c.length - 1), v)); return e; }, glow = (g, x, y, r, c) => { const e = g.createRadialGradient(x, y, 0, x, y, r); e.addColorStop(0, c); e.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = e; g.fillRect(x - r, y - r, r * 2, r * 2); };
+
+/* what every machine shares: chips, the bet, wins, coins flying and the strip along the bottom */
+function shell(d) {
+  return bank => {
+    const demo = !bank; let chips = 5000; bank ??= { get n() { return chips; }, set n(v) { chips = v; } };
+    const S = { t: 0, bi: 2, win: 0, shown: 0, msg: '', msgT: 0, bits: [], px: 0, py: 0, rep: 0, get bet() { return BETS[S.bi]; }, get n() { return bank.n; },
+      take(k = 1) { while (S.bi > 0 && bank.n < S.bet * k) S.bi--; if (bank.n < S.bet * k) return false; bank.n -= S.bet * k; S.win = S.shown = 0; S.msg = ''; beep(330, .05, .05); return true; },
+      pay(chipsWon, t) { const w = round(chipsWon); if (w <= 0) return; bank.n += w; S.win += w; const k = w / S.bet; S.say(t || (k >= 25 ? 'Huge win!' : k >= 8 ? 'Big win!' : ''), 150); chime(k >= 25 ? 12 : k >= 8 ? 8 : k >= 2 ? 5 : 3); for (let i = 0; i < min(60, 6 + k * 3); i++) S.bits.push({ x: 120 + (random() - .5) * 90, y: 150, vx: (random() - .5) * 5, vy: -2 - random() * 5, t: 70, r: 2.5 + random() * 2.5, a: random() * 6 }); },
+      takeMore() { bank.n -= S.bet; },
+      say(t, n = 110) { S.msg = t; S.msgT = n; } }, C = d.core(S);
+    return { casino: 1, over: false, score: 0, S, C, step(i) {
+      S.t++; const x = abs(i.x) > .5 ? Math.sign(i.x) : 0, y = abs(i.y) > .5 ? Math.sign(i.y) : 0; let ex = 0, ey = 0; if (x != S.px || y != S.py) { ex = x != S.px ? x : 0; ey = y != S.py ? y : 0; S.rep = 0; } else if ((x || y) && ++S.rep > 22 && S.rep % 6 == 0) { ex = x; ey = y; } S.px = x; S.py = y;
+      const idle = C.idle(); if (idle && bank.n < 10) { bank.n += GIFT; S.say('On the house: 1,000 free chips', 200); chime(4); } if (idle && ey && !C.keepY) { const b = clamp(S.bi + ey, 0, BETS.length - 1); if (b != S.bi && BETS[b] <= max(10, bank.n)) { S.bi = b; beep(500 + b * 70, .05, .05); } }
+      C.step({ hit: !!i.hit, ex, ey, hold: !!i.hold }); if (S.msgT > 0) S.msgT--; S.shown += (S.win - S.shown) * .12; if (S.win - S.shown < .6) S.shown = S.win; for (let k = S.bits.length - 1; k >= 0; k--) { const b = S.bits[k]; b.x += b.vx; b.y += b.vy; b.vy += .22; b.a += .3; if (--b.t < 0 || b.y > 330) S.bits.splice(k, 1); }
+    }, draw(g) {
+      g.fillStyle = grad(g, 0, 0, 0, H, d.bg[0], d.bg[1], '#07060c'); g.fillRect(0, 0, W, H); C.draw(g);
+      for (const b of S.bits) { g.fillStyle = '#8a5a00'; g.beginPath(); g.ellipse(b.x, b.y + 1, b.r * abs(cos(b.a)) + .6, b.r, 0, 0, 7); g.fill(); g.fillStyle = '#ffd34a'; g.beginPath(); g.ellipse(b.x, b.y, b.r * abs(cos(b.a)) + .4, b.r, 0, 0, 7); g.fill(); }
+      if (S.msgT > 0 && S.msg) { const a = min(1, S.msgT / 20); g.globalAlpha = a; rr(g, 14, C.my || 134, 212, 34, 9, 'rgba(8,6,16,.88)', d.c2); const n = S.msg.length; text(g, S.msg, 120, (C.my || 134) + 18, n > 26 ? 14 : n > 16 ? 18 : 24, '#ffe9a8'); g.globalAlpha = 1; }
+      /* bottom strip */ g.fillStyle = grad(g, 0, 288, 0, 320, '#26222f', '#0c0a12'); g.fillRect(0, 288, W, 32); fill(g, d.c2, 0, 287, W, 1.5); T2(g, 'CHIPS', 8, 296, 8.5, '#a8a0b8', 'left'); text(g, num(bank.n), 8, 309, 15, '#ffd34a', 'left'); T2(g, 'BET', 120, 296, 8.5, '#a8a0b8'); text(g, num(S.bet), 120, 309, 15, '#fff'); if (C.idle() && !C.keepY) { g.fillStyle = '#ffffff'; for (const q of [-1, 1]) { g.beginPath(); g.moveTo(92, 308 - q * 2); g.lineTo(88.5, 308 - q * 2 + 0); g.lineTo(92, 308 - q * 7); g.lineTo(95.5, 308 - q * 2); g.fill(); } } T2(g, 'WIN', 232, 296, 8.5, '#a8a0b8', 'right'); text(g, num(S.shown), 232, 309, 15, S.win ? '#8dffb0' : '#6d6780', 'right');
+    } };
+  };
+}
+const head = (g, t, c) => { g.fillStyle = grad(g, 0, 0, 0, 30, 'rgba(255,255,255,.12)', 'rgba(255,255,255,0)'); g.fillRect(0, 0, W, 30); g.shadowColor = c; g.shadowBlur = 12; text(g, t, 120, 16, 20, '#fff'); g.shadowBlur = 0; }, foot = (g, t, c = '#fff') => { rr(g, 20, 258, 200, 24, 12, 'rgba(255,255,255,.10)', 'rgba(255,255,255,.25)', 1); T2(g, t, 120, 270.5, 13, c); };
+
+/* ---------- 1. Rev Limit: the number climbs with the revs. Cash out before the engine lets go ---------- */
+function rev(S) {
+  let st = 'idle', m = 1, bust = 1, out = 0, t = 0; const past = [1.42, 3.1, 1.07, 8.4, 2.2], smoke = [];
+  const end = () => { past.unshift(bust); past.length = 5; };
+  return { idle: () => st == 'idle', step(i) {
+    if (st == 'idle') { if (i.hit && S.take()) { st = 'run'; m = 1; out = 0; t = 0; bust = max(1, .97 / (1 - random())); bust = min(bust, 500); } }
+    else if (st == 'run') { t++; m = exp(t / 60 * .155); if (t % max(3, 9 - floor(m)) == 0) beep(110 + min(900, m * 70), .05, .025, 'sawtooth'); if (i.hit && !out && t > 8 && m < bust) { out = m; S.pay(S.bet * floor(m * 100) / 100, `Cashed out at ${m.toFixed(2)}x`); }
+      if (m >= bust) { m = bust; st = 'blown'; t = 0; thud(.7, 380, .5); if (!out) S.say('Blown engine!', 100); end(); for (let k = 0; k < 40; k++) smoke.push({ x: 0, y: 0, vx: (random() - .5) * 3, vy: -random() * 2.6, r: 4 + random() * 6, t: 60 + random() * 40 }); } }
+    else if (++t > 95) st = 'idle';
+    for (let k = smoke.length - 1; k >= 0; k--) { const s = smoke[k]; s.x += s.vx; s.y += s.vy; s.vx *= .97; s.vy *= .98; s.r += .25; if (--s.t < 0) smoke.splice(k, 1); }
+  }, draw(g) {
+    head(g, 'Rev Limit', '#ff5a2a'); past.forEach((p, k) => { rr(g, 10 + k * 45, 33, 41, 15, 7, p >= 10 ? '#6a2fb0' : p >= 2 ? '#17603a' : '#4a1c20'); T2(g, p.toFixed(2) + 'x', 30.5 + k * 45, 41, 10.5, '#fff'); });
+    /* the climb */ const k = min(1, log(max(1.001, m)) / log(max(3, m * 1.15))), X = u => 18 + u * 178, Y = u => 176 - (exp(u * 2.2) - 1) / (exp(2.2) - 1) * 104; g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 1; for (let j = 0; j < 6; j++) { g.beginPath(); g.moveTo(14, 64 + j * 23); g.lineTo(226, 64 + j * 23); g.moveTo(18 + j * 41, 60); g.lineTo(18 + j * 41, 180); g.stroke(); }
+    const e = st == 'idle' ? 0 : k; if (e > 0) { g.beginPath(); g.moveTo(X(0), 178); for (let j = 0; j <= 24; j++) g.lineTo(X(e * j / 24), Y(e * j / 24)); g.lineTo(X(e), 178); g.closePath(); g.fillStyle = grad(g, 0, 70, 0, 178, 'rgba(255,90,42,.65)', 'rgba(255,90,42,.04)'); g.fill(); g.beginPath(); for (let j = 0; j <= 24; j++) g.lineTo(X(e * j / 24), Y(e * j / 24)); g.strokeStyle = st == 'blown' ? '#7a7480' : '#ffcf4a'; g.lineWidth = 3; g.stroke(); }
+    const cx = X(e), cy = Y(e); if (st != 'blown') { glow(g, cx, cy, 26, 'rgba(255,190,80,.55)'); car(g, cx, cy, -.1 - e * .75, '#e8541e', st == 'run' ? S.t : 0); } for (const s of smoke) { g.globalAlpha = min(.5, s.t / 80); disc(g, cx + s.x, cy + s.y, s.r, s.t > 70 ? '#ffb050' : '#8b8794'); } g.globalAlpha = 1;
+    const big = st == 'blown' ? '#ff4a4a' : out ? '#8dffb0' : '#fff'; g.shadowColor = big; g.shadowBlur = 14; text(g, (st == 'idle' ? 1 : m).toFixed(2) + 'x', 96, 92, 40, big); g.shadowBlur = 0;
+    /* tach */ const tx = 120, ty = 252, R = 58, a0 = PI * 1.08, a1 = PI * 1.92, u = st == 'run' ? clamp(.12 + (1 - 1 / m) * .82 + sin(S.t * .9) * .012, 0, 1) : st == 'blown' ? 0 : .08; for (let j = 0; j <= 16; j++) { const a = mix(a0, a1, j / 16); g.strokeStyle = j > 12 ? '#ff3b2a' : j / 16 <= u ? '#ffcf4a' : '#4c4658'; g.lineWidth = j % 2 ? 2 : 4; g.beginPath(); g.moveTo(tx + cos(a) * R, ty + sin(a) * R); g.lineTo(tx + cos(a) * (R - 9), ty + sin(a) * (R - 9)); g.stroke(); } { const a = mix(a0, a1, u); g.strokeStyle = '#ff5a2a'; g.lineWidth = 3; g.beginPath(); g.moveTo(tx, ty); g.lineTo(tx + cos(a) * 47, ty + sin(a) * 47); g.stroke(); disc(g, tx, ty, 6, '#c9ccd2'); }
+    foot(g, st == 'idle' ? 'Press to start, press again to cash out' : st == 'run' ? out ? `Safe at ${out.toFixed(2)}x` : `Cash out ${num(S.bet * m)}` : `It blew at ${bust.toFixed(2)}x`, st == 'run' && !out ? '#8dffb0' : '#fff');
+  } };
+}
+function car(g, x, y, a, c, t) { g.save(); g.translate(x, y); g.rotate(a); fill(g, 'rgba(0,0,0,.3)', -15, 4, 30, 5); g.fillStyle = c; g.beginPath(); g.moveTo(-17, 3); g.lineTo(-19, -9); g.lineTo(-13, -5); g.lineTo(-6, -11); g.lineTo(4, -11); g.lineTo(9, -5); g.lineTo(19, 0); g.lineTo(19, 4); g.closePath(); g.fill(); fill(g, '#1a1d28', -5, -9.5, 8, 4.5); for (const w of [-10, 11]) { disc(g, w, 4, 5, '#111'); disc(g, w, 4, 2.4, '#c9ccd2'); fill(g, '#111', w - .7, 4 - 2.4 + (t % 4), 1.4, 1.4); } text(g, '48', 0, -.5, 7, '#fff'); g.restore(); }
+
+/* ---------- 2. Lug Nut Drop: twelve rows of pegs, big money at the edges ---------- */
+const PK = [33, 11, 4, 2, 1.1, .6, .3, .6, 1.1, 2, 4, 11, 33];
+function plinko(S) {
+  const R = 12, sx = 15.6, sy = 14.6, top = 60, L = [], lit = Array(13).fill(0), hitP = {}; let aim = 0;
+  return { idle: () => !L.length, step(i) {
+    if (i.hit && L.length < 6 && S.take()) L.push({ r: 0, k: 0, u: 0, x: 120, y: 38, fx: 120, b: S.bet });
+    for (let n = L.length - 1; n >= 0; n--) { const b = L[n]; b.u += .085; if (b.u >= 1) { b.u = 0; b.r++; if (b.r > R) { const m = PK[b.k]; lit[b.k] = 1; L.splice(n, 1); S.pay(b.b * m, m >= 4 ? m + 'x!' : ''); if (m < 1) thud(.08, 500, .2); continue; } b.fx = 120 + (b.k - (b.r - 1) / 2) * sx; hitP[(b.r - 1) + ',' + b.k] = 1; beep(620 + b.r * 34, .03, .03); if (b.r <= R) { if (random() < .5) { b.k++; b.d = 1; } else b.d = 0; } }
+      if (b.r == 0) { b.x = 120; b.y = mix(38, top - 6, b.u * b.u); } else { const to = 120 + (b.k - b.r / 2) * sx; b.x = mix(b.fx, to, b.u); b.y = top - 6 + (b.r - 1 + b.u) * sy - sin(b.u * PI) * 5; } }
+    for (let k = 0; k < 13; k++) lit[k] *= .94; for (const k in hitP) if ((hitP[k] *= .86) < .02) delete hitP[k];
+  }, draw(g) {
+    head(g, 'Lug Nut Drop', '#24d6c8'); for (let r = 0; r < R; r++) for (let k = 0; k <= r; k++) { const x = 120 + (k - r / 2) * sx, y = top + r * sy, h = hitP[r + ',' + k] || 0; if (h) glow(g, x, y, 11, `rgba(120,255,235,${h * .8})`); disc(g, x, y, 2.4, h > .1 ? '#fff' : '#a9b4d6'); }
+    for (let k = 0; k < 13; k++) { const x = 120 + (k - 6) * sx, e = abs(k - 6) / 6, y = 238 + lit[k] * 4, c = `hsl(${mix(48, 348, e) + (e > .5 ? 0 : 0)},90%,${mix(48, 50, e)}%)`; rr(g, x - 7.2, y, 14.4, 15, 3, e > .8 ? '#e0243f' : e > .6 ? '#f04f1e' : e > .4 ? '#f58a1a' : e > .25 ? '#e8b01c' : '#8a7a2a'); T2(g, PK[k] < 1 ? String(PK[k]).slice(1) : String(PK[k]), x, y + 8, 8.6, '#fff'); if (lit[k] > .05) { g.globalAlpha = lit[k]; rr(g, x - 7.2, y, 14.4, 15, 3, '#fff'); g.globalAlpha = 1; } }
+    for (const b of L) { g.fillStyle = '#ffd34a'; g.beginPath(); for (let j = 0; j < 6; j++) { const a = j / 6 * 6.283 + b.y * .06; g.lineTo(b.x + cos(a) * 5.4, b.y + sin(a) * 5.4); } g.fill(); disc(g, b.x, b.y, 2.3, '#5a3b08'); } foot(g, 'Press to drop, as many as you like');
+  } };
+}
+
+/* ---------- slots: symbols drawn, not letters ---------- */
+const SYM = {
+  wild(g, r) { rr(g, -r, -r * .62, r * 2, r * 1.24, 5, grad(g, 0, -r, 0, r, '#ff7a2a', '#c8261c'), '#ffd34a', 2); text(g, 'Wild', 0, 1, r * .82, '#fff'); },
+  flag(g, r) { for (let i = 0; i < 5; i++) for (let j = 0; j < 4; j++) fill(g, (i + j) % 2 ? '#fff' : '#121217', -r * .8 + i * r * .34, -r * .72 + j * r * .3 + sin(i * .9) * 2, r * .345, r * .305); fill(g, '#c9a13a', -r * .92, -r * .85, r * .12, r * 1.8); },
+  car(g, r) { g.save(); g.scale(r / 19, r / 19); car(g, 0, 3, 0, '#e8541e', 0); g.restore(); },
+  cup(g, r) { g.fillStyle = grad(g, -r, 0, r, 0, '#b8780a', '#ffe58a', '#b8780a'); g.beginPath(); g.moveTo(-r * .55, -r * .8); g.lineTo(r * .55, -r * .8); g.quadraticCurveTo(r * .5, r * .15, r * .12, r * .25); g.lineTo(r * .12, r * .55); g.lineTo(r * .45, r * .82); g.lineTo(-r * .45, r * .82); g.lineTo(-r * .12, r * .55); g.lineTo(-r * .12, r * .25); g.quadraticCurveTo(-r * .5, r * .15, -r * .55, -r * .8); g.fill(); g.strokeStyle = '#ffd34a'; g.lineWidth = r * .13; for (const q of [-1, 1]) { g.beginPath(); g.arc(q * r * .58, -r * .42, r * .27, 0, 7); g.stroke(); } },
+  helm(g, r) { g.fillStyle = '#2458d8'; g.beginPath(); g.arc(0, -r * .05, r * .8, PI * .85, PI * 2.1); g.lineTo(r * .55, r * .62); g.lineTo(-r * .55, r * .62); g.fill(); rr(g, -r * .05, -r * .32, r * .84, r * .4, 4, '#0c0e16', '#9fd0ff', 1); fill(g, '#ffd34a', -r * .62, -r * .62, r * .5, r * .12); },
+  tire(g, r) { disc(g, 0, 0, r * .84, '#17171c'); g.strokeStyle = '#e8e8ee'; g.lineWidth = r * .07; g.beginPath(); g.arc(0, 0, r * .66, 0, 7); g.stroke(); disc(g, 0, 0, r * .46, '#c9ccd2'); disc(g, 0, 0, r * .16, '#33353d'); for (let i = 0; i < 5; i++) disc(g, cos(i * 1.257) * r * .31, sin(i * 1.257) * r * .31, r * .06, '#33353d'); },
+  gas(g, r) { rr(g, -r * .55, -r * .5, r * 1.1, r * 1.3, 4, '#d8261c'); rr(g, -r * .3, -r * .8, r * .6, r * .24, 3, null, '#d8261c', r * .14); g.strokeStyle = '#ff8a7a'; g.lineWidth = r * .1; g.beginPath(); g.moveTo(-r * .35, -r * .25); g.lineTo(r * .35, r * .55); g.moveTo(r * .35, -r * .25); g.lineTo(-r * .35, r * .55); g.stroke(); },
+  plug(g, r) { fill(g, '#eee9dc', -r * .17, -r * .75, r * .34, r * .8); rr(g, -r * .34, 0, r * .68, r * .3, 2, '#9aa0aa'); fill(g, '#6d727c', -r * .2, r * .3, r * .4, r * .38); fill(g, '#c9ccd2', -r * .05, r * .68, r * .1, r * .16); fill(g, '#24d6c8', -r * .17, -r * .4, r * .34, r * .14); },
+  seven(g, r) { text(g, '7', 0, 1, r * 1.9, '#ff3b4a'); }, bar(g, r) { rr(g, -r * .9, -r * .36, r * 1.8, r * .72, 4, '#141420', '#ffd34a', 2); text(g, 'Bar', 0, 1, r * .72, '#ffd34a'); },
+  coin(g, r, v) { disc(g, 0, 1.5, r * .9, '#7a4e00'); disc(g, 0, 0, r * .9, grad(g, -r, -r, r, r, '#fff0a0', '#f0a818', '#ffd34a')); g.strokeStyle = '#a86a00'; g.lineWidth = 1.4; g.beginPath(); g.arc(0, 0, r * .74, 0, 7); g.stroke(); if (v) text(g, v.t || num(v.n), 0, 1, v.t ? r * .56 : v.n >= 1000 ? r * .62 : r * .78, v.t ? '#a01020' : '#5a3400'); },
+};
+const drawS = (g, s, x, y, r, v) => { g.save(); g.translate(x, y); SYM[s](g, r, v); g.restore(); };
+/* the reels: strips of symbols that spin, slow and land one after another */
+function reels(strips, rows, cw, ch, x0, y0) {
+  const n = strips.length, pos = strips.map(s => floor(random() * s.length)), off = Array(n).fill(0), left = Array(n).fill(0); let on = 0;
+  return { spin() { on = 1; for (let i = 0; i < n; i++) { left[i] = 20 + i * 9; pos[i] = floor(random() * strips[i].length); } }, get on() { return on; }, at: (c, r) => strips[c][(pos[c] + r) % strips[c].length],
+    step() { if (!on) return 0; let run = 0; for (let i = 0; i < n; i++) if (left[i] > 0) { run = 1; left[i]--; off[i] += .42; if (!left[i]) { off[i] = 0; thud(.05, 900, .22); } } else if (off[i] != 0) off[i] = 0; if (!run) { on = 0; return 1; } return 0; },
+    draw(g, over) { g.save(); g.beginPath(); g.rect(x0, y0, cw * n, ch * rows); g.clip(); for (let c = 0; c < n; c++) { g.fillStyle = grad(g, 0, y0, 0, y0 + ch * rows, '#0d0b16', '#f4efe2', '#fffaf0', '#f4efe2', '#0d0b16'); g.globalAlpha = .95; g.fillRect(x0 + c * cw + .7, y0, cw - 1.4, ch * rows); g.globalAlpha = 1; const f = off[c] % 1, k = floor(off[c]); for (let r = -1; r <= rows; r++) { const s = strips[c][(((pos[c] + r - k) % strips[c].length) + strips[c].length) % strips[c].length], y = y0 + (r + .5 + f) * ch; if (left[c]) { g.globalAlpha = .55; drawS(g, s, x0 + (c + .5) * cw, y - ch * .15, min(cw, ch) * .42); } drawS(g, s, x0 + (c + .5) * cw, y, min(cw, ch) * .42, over && over(c, r)); g.globalAlpha = 1; } } g.fillStyle = grad(g, 0, y0, 0, y0 + ch * rows, 'rgba(8,6,16,.55)', 'rgba(8,6,16,0)', 'rgba(8,6,16,0)', 'rgba(8,6,16,.55)'); g.fillRect(x0, y0, cw * n, ch * rows); g.restore(); } };
+}
+const strip = (w, seed) => { const l = []; for (const k in w) for (let i = 0; i < w[k]; i++) l.push(k); let s = seed; const r = () => (s = s * 16807 % 2147483647) / 2147483647; for (let i = l.length - 1; i > 0; i--) { const j = floor(r() * (i + 1)); [l[i], l[j]] = [l[j], l[i]]; } return l; };
+
+/* ---------- 3. Hot Laps: 243 ways, wilds, and flags for free laps at double pay ---------- */
+const HP = { car: [0, 0, 1, 4, 14], cup: [0, 0, .7, 2.4, 8], helm: [0, 0, .5, 1.5, 5], seven: [0, 0, .4, 1.1, 3.5], tire: [0, 0, .25, .7, 2], gas: [0, 0, .2, .5, 1.4], plug: [0, 0, .15, .4, 1.1] }, HK = .63;   // HK: sets what the reels give back, about 95 in every 100
+function laps(S) {
+  const R = reels([1, 2, 3, 4, 5].map(i => strip({ car: 2, cup: 3, helm: 3, seven: 4, tire: 5, gas: 5, plug: 6, flag: 1, ...(i > 1 && i < 5 ? { wild: 2 } : {}) }, i * 977 + 5)), 3, 42, 46, 15, 62); let st = 'idle', free = 0, t = 0, hot = {}, total = 0;
+  const judge = () => { let w = 0; hot = {}; for (const s in HP) { let ways = 1, n = 0; for (let c = 0; c < 5; c++) { let k = 0; for (let r = 0; r < 3; r++) { const a = R.at(c, r); if (a == s || a == 'wild') k++; } if (!k) break; ways *= k; n++; } if (n > 2) { w += ways * HP[s][n - 1] * HK; for (let c = 0; c < n; c++) for (let r = 0; r < 3; r++) if (R.at(c, r) == s || R.at(c, r) == 'wild') hot[c + ',' + r] = 1; } } let f = 0; for (let c = 0; c < 5; c++) for (let r = 0; r < 3; r++) if (R.at(c, r) == 'flag') { f++; } return [w, f]; };
+  return { R, judge, idle: () => st == 'idle' && !free, step(i) {
+    if (st == 'idle') { if (free ? ++t > 30 : i.hit && S.take()) { if (free) free--; else total = 0; hot = {}; st = 'spin'; R.spin(); t = 0; } }
+    else if (st == 'spin') { if (R.step()) { const was = free || total, [w, f] = judge(), k = free || total < 0 ? 2 : 1; if (w) S.pay(w * S.bet * (S.freeOn ? 2 : 1)); if (f >= 3) { free += 8; S.freeOn = 1; S.say('8 free laps, double pay!', 160); chime(8); for (let c = 0; c < 5; c++) for (let r = 0; r < 3; r++) if (R.at(c, r) == 'flag') hot[c + ',' + r] = 1; } if (!free) S.freeOn = 0; st = 'idle'; t = w ? -40 : 0; } }
+  }, draw(g) {
+    head(g, 'Hot Laps', '#ff3b4a'); rr(g, 9, 40, 222, 17, 8, S.freeOn ? '#7a1420' : 'rgba(255,255,255,.08)'); T2(g, S.freeOn ? `Free laps left: ${free}   Double pay` : '243 ways to win', 120, 49, 11.5, '#ffe9a8'); rr(g, 10, 57, 220, 148, 7, '#1a1420', '#ffb52a', 3); R.draw(g);
+    for (const k in hot) { const [c, r] = k.split(',').map(Number); g.globalAlpha = .55 + .45 * sin(S.t * .2); rr(g, 16.5 + c * 42, 63.5 + r * 46, 39, 43, 5, null, '#ff3b2a', 2.6); g.globalAlpha = 1; }
+    const p = [['car', 14], ['cup', 8], ['helm', 5], ['seven', 3.5]]; p.forEach(([s, v], i) => { drawS(g, s, 32 + i * 54, 224, 10); T2(g, `5 pays ${v}x`, 32 + i * 54, 243, 9, '#d8cfe6'); }); foot(g, free ? 'Free laps are running' : st == 'spin' ? 'Good luck' : 'Press to spin');
+  }, my: 116 };
+}
+
+/* ---------- 4. Gold Rush: land six coins and they lock while the rest spin again ---------- */
+function gold(S) {
+  const R = reels([1, 2, 3, 4, 5].map(i => strip({ seven: 2, bar: 3, cup: 3, tire: 5, gas: 5, plug: 5, coin: i % 2 ? 6 : 5 }, i * 733 + 11)), 3, 42, 46, 15, 78), JP = { Mini: 10, Minor: 30, Major: 100, Grand: 1000 }, GP = { seven: 20, bar: 10, cup: 6, tire: 3, gas: 2, plug: 1.5 }; let st = 'idle', val = {}, lock = null, left = 0, t = 0, hot = {};
+  const roll = () => { const r = random(); if (r < .002) return { t: 'Major', n: 0 }; if (r < .011) return { t: 'Minor', n: 0 }; if (r < .04) return { t: 'Mini', n: 0 }; return { k: pick([.5, .5, .5, 1, 1, 1, 2, 2, 3]) }; }, worth = v => v.t ? JP[v.t] : v.k, face = v => v.t ? v : { n: v.k * S.bet };
+  const LN = [[1, 1, 1, 1, 1], [0, 0, 0, 0, 0], [2, 2, 2, 2, 2], [0, 1, 2, 1, 0], [2, 1, 0, 1, 2], [0, 0, 1, 2, 2], [2, 2, 1, 0, 0], [1, 0, 1, 2, 1], [1, 2, 1, 0, 1], [0, 1, 1, 1, 0]];
+  const judge = () => { let w = 0; hot = {}; for (const L of LN) { const s = R.at(0, L[0]); if (s == 'coin') continue; let n = 1; while (n < 5 && R.at(n, L[n]) == s) n++; if (n > 2) { w += GP[s] * [0, 0, .25, 1, 4][n - 1]; for (let c = 0; c < n; c++) hot[c + ',' + L[c]] = 1; } } let c = 0; for (let x = 0; x < 5; x++) for (let y = 0; y < 3; y++) if (R.at(x, y) == 'coin') c++; return [w, c]; };
+  return { R, judge, roll, worth, idle: () => st == 'idle', step(i) {
+    if (st == 'idle') { if (i.hit && S.take()) { st = 'spin'; val = {}; hot = {}; lock = null; for (let c = 0; c < 5; c++) for (let r = -1; r <= 3; r++) val[c + ',' + r] = roll(); R.spin(); } }
+    else if (st == 'spin') { if (R.step()) { const [w, c] = judge(); if (w) S.pay(w * S.bet); if (c >= 6) { st = 'hold'; lock = {}; for (let x = 0; x < 5; x++) for (let y = 0; y < 3; y++) if (R.at(x, y) == 'coin') lock[x + ',' + y] = val[x + ',' + y]; left = 3; t = -70; S.say('Hold and spin!', 100); chime(7); } else st = 'idle'; } }
+    else if (st == 'hold') { if (++t >= 48) { t = 0; let got = 0; for (let x = 0; x < 5; x++) for (let y = 0; y < 3; y++) { const k = x + ',' + y; if (!lock[k] && random() < .045) { lock[k] = roll(); lock[k].new = 24; got = 1; } } if (got) { left = 3; beep(880, .1, .06); beep(1320, .16, .05, 'triangle', .08); } else { left--; thud(.05, 700, .2); } const n = Object.keys(lock).length; if (n == 15 || left <= 0) { let w = 0; for (const k in lock) w += worth(lock[k]); if (n == 15) { w += JP.Grand; S.pay(w * S.bet, 'Grand jackpot!'); } else S.pay(w * S.bet, `Coins paid ${num(w * S.bet)}`); st = 'pay'; t = 0; } } }
+    else if (++t > 110) { st = 'idle'; lock = null; }
+  }, draw(g) {
+    head(g, 'Gold Rush', '#ffb52a'); Object.entries(JP).reverse().forEach(([n, v], i) => { const x = 9 + i * 56.5; rr(g, x, 33, 53, 26, 5, ['#8a1020', '#6a2fb0', '#1756c4', '#128a50'][i], '#ffd34a', 1); T2(g, n, x + 26.5, 40.5, 9, '#ffe9a8'); text(g, num(v * S.bet), x + 26.5, 51.5, v * S.bet > 99999 ? 9.5 : 11, '#fff'); });
+    T2(g, lock && st == 'hold' ? `Spins left: ${max(0, left)}` : 'Six coins start hold and spin', 120, 67, 10.5, '#ffe9a8'); rr(g, 10, 73, 220, 148, 7, '#1a1420', '#ffb52a', 3); if (!lock) { R.draw(g, (c, r) => face(val[c + ',' + r] || { k: 1 })); for (const k in hot) { const [c, r] = k.split(',').map(Number); g.globalAlpha = .55 + .45 * sin(S.t * .2); rr(g, 16.5 + c * 42, 79.5 + r * 46, 39, 43, 5, null, '#ff3b2a', 2.6); g.globalAlpha = 1; } }
+    else for (let c = 0; c < 5; c++) for (let r = 0; r < 3; r++) { const x = 15 + c * 42, y = 78 + r * 46, v = lock[c + ',' + r]; fill(g, '#241a30', x + .7, y + .7, 40.6, 44.6); if (v) { if (v.new > 0) { v.new--; glow(g, x + 21, y + 23, 30, 'rgba(255,220,90,.9)'); } drawS(g, 'coin', x + 21, y + 23, 17.6, face(v)); } else if (st == 'hold' && t > 0) { g.globalAlpha = .25; const q = (S.t * 7 + c * 13 + r * 29) % 46; drawS(g, 'coin', x + 21, y + 23, 9 + 3 * sin(q)); g.globalAlpha = 1; } }
+    T2(g, 'Seven 80x   Bar 40x   Cup 24x for five', 120, 238, 10.5, '#d8cfe6'); foot(g, st == 'hold' ? 'Coins stay put, every new one resets it' : st == 'spin' ? 'Good luck' : 'Press to spin');
+  }, my: 132 };
+}
+
+/* ---------- 5. Flat Spot: a field of tires, some about to blow. Take the money whenever you like ---------- */
+function mines(S) {
+  const N = 5, BAD = 4; let st = 'idle', cells = [], cur = 12, n = 0, t = 0; const mult = k => { if (!k) return 1; let p = 1; for (let i = 0; i < k; i++) p *= (25 - BAD - i) / (25 - i); return floor(.97 / p * 100) / 100; }, cash = () => { S.pay(S.bet * mult(n), `${mult(n).toFixed(2)}x in the bank`); st = 'end'; t = 0; };
+  return { get keepY() { return st == 'play'; }, idle: () => st == 'idle', mult, step(i) {
+    if (st == 'idle') { if (i.hit && S.take()) { st = 'play'; n = 0; cur = 12; cells = Array.from({ length: 25 }, () => ({})); let b = BAD; while (b) { const c = pick(cells); if (!c.bad) { c.bad = 1; b--; } } } }
+    else if (st == 'play') { if (i.ex || i.ey) { if (cur == 25) { if (i.ey > 0) cur = 22; } else { let x = cur % N + i.ex, y = floor(cur / N) - i.ey; x = clamp(x, 0, 4); y = max(0, y); cur = y > 4 ? 25 : y * N + x; } beep(420, .03, .03); } if (i.hit) { if (cur == 25) { if (n) cash(); } else { const c = cells[cur]; if (!c.up) { c.up = 1; if (c.bad) { st = 'end'; t = 0; thud(.6, 500, .5); S.say('Blowout!', 100); } else { n++; beep(520 + n * 60, .1, .06); if (n == 25 - BAD) cash(); } } } } }
+    else if (++t > 100) st = 'idle';
+  }, draw(g) {
+    head(g, 'Blowout', '#7ad13a'); T2(g, st == 'idle' ? 'Four of these tires are about to blow' : `${n} safe   now ${mult(n).toFixed(2)}x   next ${n < 21 ? mult(n + 1).toFixed(2) : '-'}x`, 120, 38, 12, '#d8f5c0');
+    for (let k = 0; k < 25; k++) { const x = 25 + (k % N) * 38, y = 50 + floor(k / N) * 38, c = cells[k] || {}, up = c.up || st == 'end' && t > 25; rr(g, x + 1.5, y + 1.5, 35, 35, 7, up ? c.bad ? '#5a1418' : '#17402a' : grad(g, x, y, x, y + 36, '#3a4668', '#232b44'), cur == k && st == 'play' ? '#ffd34a' : 'rgba(255,255,255,.12)', cur == k && st == 'play' ? 3 : 1); if (up) { g.globalAlpha = c.up ? 1 : .5; if (c.bad) { drawS(g, 'tire', x + 19, y + 19, 14); g.fillStyle = '#ff8a2a'; g.beginPath(); for (let j = 0; j < 16; j++) { const a = j / 16 * 6.283, r = j % 2 ? 6 : 15; g.lineTo(x + 19 + cos(a) * r, y + 19 + sin(a) * r); } g.fill(); disc(g, x + 19, y + 19, 4, '#fff2a0'); } else drawS(g, 'cup', x + 19, y + 19, 13); g.globalAlpha = 1; } else drawS(g, 'tire', x + 19, y + 19, 13); }
+    rr(g, 30, 245, 180, 34, 10, st == 'play' && n ? '#128a50' : 'rgba(255,255,255,.08)', cur == 25 && st == 'play' ? '#ffd34a' : 'rgba(255,255,255,.2)', cur == 25 && st == 'play' ? 3 : 1); text(g, st == 'play' ? n ? `Cash out ${num(S.bet * mult(n))}` : 'Pick a tire' : 'Press to start', 120, 263, 17);
+  } };
+}
+
+/* ---------- 6. Cross the Track: one lane at a time, more money every lane, cars all the way ---------- */
+function crossT(S) {
+  const P = .86, LN = 12, mult = k => k ? floor(.97 / P ** k * 100) / 100 : 1; let st = 'idle', lane = 0, t = 0, y = 0, die = 0, cars = [], cx = 0; for (let i = 0; i < 14; i++) cars.push({ x: random() * 300 - 30, v: (i % 2 ? 1 : -1) * (1.6 + random() * 1.6), c: pick(['#e8541e', '#1756c4', '#ffd21f', '#f4f4f0', '#6a2fb0', '#128a50']) });
+  const cash = () => { S.pay(S.bet * mult(lane), `${mult(lane).toFixed(2)}x, safe`); st = 'end'; t = 0; };
+  return { get keepY() { return st == 'play' || st == 'hop'; }, idle: () => st == 'idle', mult, step(i) {
+    cars.forEach((c, k) => { c.x += c.v; if (c.x > 290) c.x = -50; if (c.x < -50) c.x = 290; }); if (st == 'idle') { if (i.hit && S.take()) { st = 'play'; lane = 0; die = 0; y = 0; } } else if (st == 'play') { if (i.ey > 0 || i.hit) { die = random() > P; st = 'hop'; t = 0; beep(400 + lane * 45, .08, .05); } else if (i.ey < 0 && lane) cash(); }
+    else if (st == 'hop') { t++; y = lane + min(1, t / 14); const c = cars[(lane + 1) % 14]; if (die) { if (t == 6) { c.x = c.v > 0 ? -28 : 268; } if (t > 6 && t < 20) c.x += (120 - c.x) * .3; if (t == 20) { thud(.5, 300, .55); S.say('Flattened!', 100); st = 'end'; t = 0; lane = 0; } } else { if (abs(c.x - 120) < 60) c.x -= c.v * 40; if (t > 14) { lane++; y = lane; if (lane == LN) cash(); else st = 'play'; } } } else if (++t > 95) { st = 'idle'; die = 0; y = 0; lane = 0; }
+  }, draw(g) {
+    head(g, 'Cross the Track', '#ffd21f'); const LH = 34, base = 214 + y * LH; g.save(); g.beginPath(); g.rect(0, 30, W, 226); g.clip(); fill(g, '#2f4a24', 0, 30, W, 230); for (let k = 0; k <= LN + 1; k++) { const Y = base - k * LH; if (Y < 0 || Y > 290) continue; if (k > 0 && k <= LN) { fill(g, k % 2 ? '#8a4a28' : '#7d4123', 0, Y - LH / 2, W, LH); fill(g, 'rgba(50,20,8,.3)', 0, Y - 4, W, 8); for (let x = 0; x < W; x += 24) fill(g, 'rgba(255,240,210,.35)', x, Y - LH / 2 - .7, 12, 1.4); rr(g, 98, Y - 9, 44, 18, 9, k <= y ? 'rgba(141,255,176,.35)' : 'rgba(0,0,0,.35)'); T2(g, mult(k).toFixed(2) + 'x', 120, Y + 1, 11.5, k <= y ? '#8dffb0' : '#ffe9a8'); if (k > y - .2 || k < y - 1 || st == 'end') { const c = cars[k % 14]; g.save(); g.translate(c.x, Y + 2); if (c.v < 0) g.scale(-1, 1); car(g, 0, 0, 0, c.c, S.t); g.restore(); } } }
+    /* the crew member in the striped shirt */ const Y = 214, hop = st == 'hop' ? sin(min(1, t / 14) * PI) * 9 : 0; if (st == 'end' && die) { g.fillStyle = '#ffd34a'; for (let k = 0; k < 6; k++) disc(g, 120 + cos(S.t * .1 + k) * 17, Y - 12 + sin(S.t * .1 + k) * 7, 1.8, '#ffd34a'); g.save(); g.translate(120, Y + 6); g.scale(1.5, .35); man(g); g.restore(); } else { g.fillStyle = 'rgba(0,0,0,.35)'; g.beginPath(); g.ellipse(120, Y + 9, 9, 3.4, 0, 0, 7); g.fill(); g.save(); g.translate(120, Y - hop); man(g); g.restore(); } g.restore();
+    foot(g, st == 'play' ? lane ? `Up: go again   Down: take ${num(S.bet * mult(lane))}` : 'Up or press to step out' : st == 'idle' ? 'Press to start' : '');
+  } };
+}
+function man(g) { for (const q of [-1, 1]) fill(g, '#23252e', q * 3 - 2, 1, 4, 8); for (let i = 0; i < 4; i++) fill(g, i % 2 ? '#fff' : '#15151a', -6 + i * 3, -9, 3, 11); disc(g, 0, -13, 5, '#f0c090'); fill(g, '#e8541e', -5.4, -18, 10.8, 4); fill(g, '#e8541e', 0, -15, 8, 2); }
+
+/* ---------- cards ---------- */
+const SU = ['♠', '♥', '♦', '♣'], RK = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'], deck = (n = 1) => { const d = []; for (let k = 0; k < n; k++) for (let i = 0; i < 52; i++) d.push(i); for (let i = d.length - 1; i > 0; i--) { const j = floor(random() * (i + 1)); [d[i], d[j]] = [d[j], d[i]]; } return d; };
+function card(g, c, x, y, w = 36, up = 1, hot) { const h = w * 1.42; g.save(); g.translate(x, y); g.shadowColor = 'rgba(0,0,0,.5)'; g.shadowBlur = 5; rr(g, -w / 2, -h / 2, w, h, w * .11, up ? '#fffdf6' : '#a01c24'); g.shadowBlur = 0; if (!up) { rr(g, -w / 2 + 3, -h / 2 + 3, w - 6, h - 6, 3, null, '#ffd34a', 1); text(g, '48', 0, 0, w * .42, '#ffd34a'); } else { const s = c / 13 | 0, r = c % 13, k = s == 1 || s == 2 ? '#d01f2c' : '#15151c'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = k; g.font = `800 ${w * .4}px ${TXT}`; g.fillText(RK[r], -w * .25, -h * .33); g.font = `${w * .34}px Arial`; g.fillText(SU[s], -w * .25, -h * .10); g.font = `${w * .72}px Arial`; g.fillText(SU[s], w * .12, h * .18); } if (hot) rr(g, -w / 2 - 1.5, -h / 2 - 1.5, w + 3, h + 3, w * .13, null, '#ffd34a', 3); g.restore(); }
+
+/* ---------- 7. Blackjack: dealer stands on 17, blackjack pays three to two ---------- */
+function jack(S) {
+  let st = 'idle', D = [], me = [], de = [], t = 0, k = 0, dbl = 1; const sum = h => { let s = 0, a = 0; for (const c of h) { const v = min(10, c % 13 + 1); s += v; if (v == 1) a = 1; } return a && s + 10 <= 21 ? s + 10 : s; }, end = (m, w) => { S.say(m, 130); if (w) S.pay(w * S.bet * dbl, m); st = 'end'; t = 0; }, deal = h => { h.push(D.pop()); beep(900, .03, .04); thud(.03, 2400, .12); }, OP = () => me.length == 2 && S.n >= S.bet ? ['Hit', 'Stand', 'Double'] : ['Hit', 'Stand'];
+  return { sum, idle: () => st == 'idle', get keepY() { return st != 'idle'; }, step(i) {
+    if (st == 'idle') { if (i.hit && S.take()) { D = deck(4); me = []; de = []; dbl = 1; st = 'deal'; t = 0; k = 0; } }
+    else if (st == 'deal') { if (++t % 12 == 0) { [me, de, me, de][t / 12 - 1] && deal([me, de, me, de][t / 12 - 1]); if (t == 48) { const a = sum(me) == 21, b = sum(de) == 21; st = 'play'; if (a && b) { end('Both blackjack, push', 1); } else if (a) end('Blackjack!', 2.5); else if (b) end('Dealer has blackjack', 0); } } }
+    else if (st == 'play') { const O = OP(); if (i.ex) { k = clamp(k + i.ex, 0, O.length - 1); beep(420, .03, .03); } if (i.hit) { if (O[k] == 'Double') { S.takeMore(); dbl = 2; deal(me); if (sum(me) > 21) end('Bust', 0); else { st = 'dealer'; t = 0; } } else if (O[k] == 'Hit') { deal(me); k = 0; if (sum(me) > 21) end('Bust', 0); else if (sum(me) == 21) { st = 'dealer'; t = 0; } } else { st = 'dealer'; t = 0; } } }
+    else if (st == 'dealer') { if (++t % 34 == 0) { if (sum(de) < 17) deal(de); else { const a = sum(me), b = sum(de); end(b > 21 ? 'Dealer busts!' : a > b ? 'You win!' : a == b ? 'Push' : 'Dealer wins', b > 21 || a > b ? 2 : a == b ? 1 : 0); } } } else if (++t > 120) st = 'idle';
+  }, draw(g) {
+    g.fillStyle = (() => { const e = g.createRadialGradient(120, 130, 20, 120, 150, 210); e.addColorStop(0, '#12734a'); e.addColorStop(1, '#063322'); return e; })(); g.fillRect(0, 0, W, 288); head(g, 'Blackjack', '#8dffb0'); g.strokeStyle = 'rgba(255,220,120,.35)'; g.lineWidth = 1.5; g.beginPath(); g.arc(120, -60, 212, .3, PI - .3); g.stroke(); T2(g, 'Dealer stands on 17. Blackjack pays 3 to 2', 120, 137, 10.5, 'rgba(255,230,160,.8)');
+    const row = (h, y, hide) => { const n = h.length, s = min(40, 170 / max(1, n - 1)); h.forEach((c, j) => card(g, c, 120 + (j - (n - 1) / 2) * s, y, 44, !(hide && j == 1))); }, hide = st == 'deal' || st == 'play'; if (!de.length) { card(g, 0, 98, 82, 44, 0); card(g, 0, 138, 82, 44, 0); card(g, 0, 98, 190, 44, 1); card(g, 10, 138, 190, 44, 1); } row(de, 82, hide); row(me, 190); const tag = (v, y) => { rr(g, 8, y - 10, 30, 20, 10, 'rgba(0,0,0,.55)'); text(g, v, 23, y + 1, 14, '#ffe9a8'); }; if (me.length) tag(sum(me), 190); if (de.length) tag(hide ? sum(de.slice(0, 1)) : sum(de), 82);
+    if (st == 'play') { const O = OP(); O.forEach((o, j) => { const w = 200 / O.length, x = 20 + j * w; rr(g, x + 2, 248, w - 4, 32, 9, j == k ? '#e8b01c' : 'rgba(0,0,0,.45)', j == k ? '#fff' : 'rgba(255,255,255,.3)'); text(g, o, x + w / 2, 265, 16, j == k ? '#1a1206' : '#fff'); }); } else foot(g, st == 'idle' ? 'Press to deal' : st == 'dealer' ? 'Dealer is playing' : '');
+  }, my: 120 };
+}
+
+/* ---------- 8. Roulette ---------- */
+const RO = [0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26], RED = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]), RB = [['Red', 2, n => RED.has(n), '#c8202c'], ['Black', 2, n => n && !RED.has(n), '#17171d'], ['Even', 2, n => n && n % 2 == 0, '#235c8a'], ['Odd', 2, n => n % 2 == 1, '#235c8a'], ['1 to 12', 3, n => n > 0 && n < 13, '#6a2fb0'], ['13 to 24', 3, n => n > 12 && n < 25, '#6a2fb0'], ['25 to 36', 3, n => n > 24, '#6a2fb0'], ['Number', 36, null, '#128a50']];
+function wheel(S) {
+  let st = 'idle', k = 0, nu = 7, a = 0, b = 0, vb = 0, res = 0, t = 0, br = 74, from = 0, to = 0; const past = [17, 0, 32, 5, 22, 9, 26];
+  return { idle: () => st == 'idle', step(i) {
+    a += st == 'spin' ? .012 : .005; if (st == 'idle') { if (i.ex) { if (k == 7 && i.ex > 0 && nu < 36) nu++; else if (k == 7 && i.ex < 0 && nu > 0) nu--; else k = clamp(k + i.ex, 0, 7); beep(420, .03, .03); } if (i.hit && S.take()) { st = 'spin'; t = 0; res = floor(random() * 37); from = b; } }
+    else if (st == 'spin') { t++; const u = min(1, t / 230), e = 1 - (1 - u) ** 2.2; const goal = RO.indexOf(res) / 37 * 6.2832; b = goal - (1 - e) * 34; br = u < .72 ? 74 : 74 - 15 * min(1, (u - .72) / .2) + (u < .95 ? abs(sin(t * .3)) * 3 : 0); if (t % max(3, floor(u * 16)) == 0) beep(1500 - u * 500, .015, .025, 'square'); if (t > 245) { past.unshift(res); past.length = 7; const [n, m, f] = RB[k], w = f ? f(res) : res == nu; S.say(`${res} ${res ? RED.has(res) ? 'red' : 'black' : 'green'}`, 130); if (w) S.pay(S.bet * m, `${res}: you win!`); else thud(.1, 300, .2); st = 'end'; t = 0; } } else if (++t > 90) st = 'idle';
+  }, draw(g) {
+    head(g, 'Roulette', '#ff3b4a'); const X = 120, Y = 118; disc(g, X, Y, 86, '#3a2010'); disc(g, X, Y, 83, '#7a4a22'); disc(g, X, Y, 79, '#2a180c'); for (let i = 0; i < 37; i++) { const q = a + i / 37 * 6.2832 - PI / 2, w = PI / 37; g.fillStyle = i ? RED.has(RO[i]) ? '#c8202c' : '#15151b' : '#128a50'; g.beginPath(); g.arc(X, Y, 69, q - w, q + w); g.arc(X, Y, 38, q + w, q - w, true); g.fill(); g.save(); g.translate(X + cos(q) * 61, Y + sin(q) * 61); g.rotate(q + PI / 2); T2(g, RO[i], 0, 0, 8.2, '#fff'); g.restore(); } g.strokeStyle = '#d9b04a'; g.lineWidth = 1.6; for (const r of [69, 53, 38]) { g.beginPath(); g.arc(X, Y, r, 0, 7); g.stroke(); } disc(g, X, Y, 37, grad(g, X - 30, Y - 30, X + 30, Y + 30, '#8a5a2a', '#3a2010')); for (let i = 0; i < 4; i++) { g.strokeStyle = '#ffd34a'; g.lineWidth = 4; g.beginPath(); g.moveTo(X, Y); g.lineTo(X + cos(a + i * PI / 2) * 22, Y + sin(a + i * PI / 2) * 22); g.stroke(); } disc(g, X, Y, 9, '#ffd34a');
+    if (st != 'idle' || t) { const q = a + b - PI / 2; disc(g, X + cos(q) * br, Y + sin(q) * br, 4, '#fff'); } past.forEach((n, i) => { rr(g, 6, 38 + i * 17, 20, 15, 4, n ? RED.has(n) ? '#c8202c' : '#15151b' : '#128a50', 'rgba(255,255,255,.25)', 1); T2(g, n, 16, 46 + i * 17, 10); });
+    RB.forEach(([n, m, , c], i) => { const x = 8 + (i % 4) * 56.5, y = 212 + (i >> 2) * 23; rr(g, x, y, 54, 20, 5, c, i == k ? '#ffd34a' : 'rgba(255,255,255,.25)', i == k ? 2.6 : 1); T2(g, i == 7 ? 'No. ' + nu : n, x + 27, y + 10.5, 12); }); T2(g, st == 'idle' ? `Left and right to choose. Pays ${RB[k][1]}x. Press to spin` : 'No more bets', 120, 270, 12, '#ffe9a8');
+  }, my: 100 };
+}
+
+/* ---------- 9. Pit Row Poker: jacks or better ---------- */
+const PP = [['Royal flush', 800], ['Straight flush', 50], ['Four of a kind', 25], ['Full house', 9], ['Flush', 6], ['Straight', 4], ['Three of a kind', 3], ['Two pair', 2], ['Jacks or better', 1]];
+const rank = h => { const r = h.map(c => c % 13).sort((a, b) => a - b), fl = h.every(c => (c / 13 | 0) == (h[0] / 13 | 0)), n = {}; r.forEach(v => n[v] = (n[v] || 0) + 1); const c = Object.values(n).sort((a, b) => b - a), un = c.length == 5, roy = un && r.join() == '0,9,10,11,12', st = un && (r[4] - r[0] == 4 || roy); if (fl && roy) return 0; if (fl && st) return 1; if (c[0] == 4) return 2; if (c[0] == 3 && c[1] == 2) return 3; if (fl) return 4; if (st) return 5; if (c[0] == 3) return 6; if (c[0] == 2 && c[1] == 2) return 7; if (c[0] == 2 && Object.keys(n).some(v => n[v] == 2 && (+v == 0 || +v > 9))) return 8; return -1; };
+function poker(S) {
+  let st = 'idle', D = [], h = [], keep = [], k = 0, t = 0, w = -1;
+  return { idle: () => st == 'idle', get keepY() { return st == 'hold'; }, step(i) {
+    if (st == 'idle') { if (i.hit && S.take()) { D = deck(); h = D.splice(0, 5); keep = [0, 0, 0, 0, 0]; k = 0; w = rank(h); st = 'hold'; for (let j = 0; j < 5; j++) beep(700 + j * 60, .03, .04, 'triangle', j * .06); } }
+    else if (st == 'hold') { if (i.ex) { k = clamp(k + i.ex, 0, 5); beep(420, .03, .03); } if (i.ey < 0) k = 5; if (i.ey > 0 && k == 5) k = 2; if (i.hit) { if (k < 5) { keep[k] ^= 1; beep(keep[k] ? 760 : 520, .05, .05); } else { h = h.map((c, j) => keep[j] ? c : D.pop()); w = rank(h); st = 'end'; t = 0; if (w >= 0) S.pay(S.bet * PP[w][1], PP[w][0]); else { S.say('No pair', 80); thud(.06, 500, .2); } } } } else if (++t > 100) { st = 'idle'; }
+  }, draw(g) {
+    head(g, 'Pit Row Poker', '#5a7bff'); PP.forEach(([n, m], i) => { const y = 34 + i * 13.4, on = i == w && st != 'idle'; fill(g, on ? '#e8b01c' : i % 2 ? 'rgba(255,255,255,.05)' : 'rgba(255,255,255,.10)', 12, y, 216, 13); T2(g, n, 18, y + 7, 11.5, on ? '#1a1206' : '#ffe9a8', 'left'); T2(g, num(m * S.bet), 222, y + 7, 11.5, on ? '#1a1206' : '#fff', 'right'); });
+    for (let j = 0; j < 5; j++) { const x = 28 + j * 46; card(g, h[j] ?? 0, x, 196 - (keep[j] ? 4 : 0), 41, h.length, st == 'hold' && k == j); if (st == 'hold' && keep[j]) { rr(g, x - 17, 226, 34, 14, 7, '#e8b01c'); T2(g, 'Held', x, 233.5, 11, '#1a1206'); } } if (st == 'hold') { rr(g, 60, 249, 120, 32, 10, k == 5 ? '#e8b01c' : 'rgba(255,255,255,.12)', k == 5 ? '#fff' : 'rgba(255,255,255,.3)'); text(g, 'Draw', 120, 266, 18, k == 5 ? '#1a1206' : '#fff'); } else foot(g, 'Press to deal');
+  }, my: 160 };
+}
+
+/* ---------- 10. Checkered Wheel: a big wheel, a slice for everyone ---------- */
+const WH = (() => { const l = [...Array(23).fill(1), ...Array(15).fill(2), ...Array(8).fill(5), ...Array(5).fill(10), ...Array(2).fill(25), 40], o = Array(54); let p = 0; for (const v of l.sort((a, b) => b - a)) { while (o[p] != null) p = (p + 1) % 54; o[p] = v; p = (p + (v > 2 ? 7 : 2)) % 54; } return o; })(), WC = { 1: '#d8a51c', 2: '#1756c4', 5: '#6a2fb0', 10: '#128a50', 25: '#e8541e', 40: '#c8202c' }, WO = [1, 2, 5, 10, 25, 40];
+function money(S) {
+  let st = 'idle', a = 0, v = 0, k = 0, t = 0, f = 0, last = 0, a0 = 0, a1 = 0; const at = () => ((floor((-a / 6.28318 * 54) + .5) % 54) + 54) % 54;
+  return { idle: () => st == 'idle', step(i) {
+    if (st == 'idle') { if (i.ex) { k = clamp(k + i.ex, 0, 5); beep(420, .03, .03); } if (i.hit && S.take()) { st = 'spin'; t = 0; a0 = a % 6.28318; const n = floor(random() * 54); a1 = -n / 54 * 6.28318 + (random() - .5) * .08 + 6.28318 * 6; while (a1 < a0 + 6.28318 * 4) a1 += 6.28318; } }
+    else if (st == 'spin') { t++; const u = min(1, t / 300); a = a0 + (a1 - a0) * (1 - (1 - u) ** 3); const n = at(); if (n != last) { last = n; f = 1; beep(1200, .012, .03, 'square'); } f *= .8; if (u >= 1) { const w = WH[at()]; S.say(`It stopped on ${w}`, 120); if (w == WO[k]) S.pay(S.bet * (w + 1), `${w} to 1!`); else thud(.1, 300, .2); st = 'end'; t = 0; } } else if (++t > 80) st = 'idle';
+  }, draw(g) {
+    head(g, 'Checkered Wheel', '#ffd21f'); const X = 120, Y = 138, R = 92; disc(g, X, Y, R + 7, '#c9a13a'); disc(g, X, Y, R + 3, '#17121c'); for (let i = 0; i < 54; i++) { const q = a + i / 54 * 6.28318 - PI / 2, w = PI / 54; g.fillStyle = WC[WH[i]]; g.beginPath(); g.moveTo(X, Y); g.arc(X, Y, R, q - w, q + w); g.fill(); g.save(); g.translate(X + cos(q) * 82, Y + sin(q) * 82); g.rotate(q + PI / 2); T2(g, WH[i], 0, 0, 9, '#fff'); g.restore(); g.fillStyle = i % 2 ? '#fff' : '#17121c'; g.beginPath(); g.arc(X, Y, 48, q - w, q + w); g.arc(X, Y, 42, q + w, q - w, true); g.fill(); disc(g, X + cos(q + w) * (R + 3.4), Y + sin(q + w) * (R + 3.4), 1.4, (i + (S.t >> 3)) % 3 ? '#8a6a20' : '#fff6c0'); } disc(g, X, Y, 42, grad(g, 80, 100, 160, 180, '#e8541e', '#8a1420')); text(g, 'Red', X, Y - 8, 20); text(g, 'Clay', X, Y + 11, 20, '#ffd34a'); g.save(); g.translate(X, Y - R - 6); g.rotate(-f * .5); g.fillStyle = '#fff'; g.beginPath(); g.moveTo(-7, -6); g.lineTo(7, -6); g.lineTo(0, 14); g.fill(); g.restore();
+    WO.forEach((n, i) => { const x = 10 + i * 37.2; rr(g, x, 243, 34, 20, 5, WC[n], i == k ? '#fff' : 'rgba(255,255,255,.2)', i == k ? 2.8 : 1); text(g, n, x + 17, 254, 14); }); T2(g, st == 'spin' ? 'Round and round' : `Pays ${WO[k]} to 1. Press to spin`, 120, 275, 12, '#ffe9a8');
+  }, my: 122 };
+}
+
+const G = (id, name, core, c, c2, bg, how) => ({ id, name, core, c, c2, bg, how, casino: 1, get make() { return shell(this); } });
+const GAMES = [
+  G('rev', 'Rev Limit', rev, '#d8401e', '#ffcf4a', ['#2a0f14', '#120a18'], 'Press to start, then cash out before the engine blows.'),
+  G('laps', 'Hot Laps', laps, '#c8203a', '#ffb52a', ['#4a0f28', '#1a0a1e'], 'Press to spin. Up and down change the bet.'),
+  G('plinko', 'Lug Nut Drop', plinko, '#0f8f8a', '#24d6c8', ['#0c2f3a', '#0a1420'], 'Press to drop a lug nut. Up and down change the bet.'),
+  G('gold', 'Gold Rush', gold, '#b87a10', '#ffd34a', ['#4a2c08', '#1c1008'], 'Press to spin. Six coins start hold and spin.'),
+  G('cross', 'Cross the Track', crossT, '#2f7a2a', '#ffd21f', ['#1c3a18', '#0e1a0e'], 'Up to step out, down to take the money.'),
+  G('jack', 'Blackjack', jack, '#0c6a44', '#8dffb0', ['#0c4a30', '#062418'], 'Left and right to choose, press to play.'),
+  G('wheel', 'Roulette', wheel, '#a01828', '#ffd34a', ['#3a1018', '#160810'], 'Left and right pick the bet, up and down the amount.'),
+  G('mines', 'Blowout', mines, '#4a8a1e', '#7ad13a', ['#1a2a3a', '#0c1220'], 'Pick tires. Go down to cash out.'),
+  G('poker', 'Pit Row Poker', poker, '#2440b0', '#8aa4ff', ['#141c4a', '#0a0c22'], 'Press to hold a card, then draw.'),
+  G('money', 'Checkered Wheel', money, '#6a2fb0', '#ffd21f', ['#2a1248', '#120a22'], 'Left and right pick a number, press to spin.'),
+];
+root.Casino = { PACKS: [[100, 1000], [250, 2600], [500, 5500], [1000, 12000], [2500, 32000], [5000, 70000]], GAMES, SYM, quiet(f) { const m = mute; mute = true; try { f(); } finally { mute = m; } }, num };
+})(this);

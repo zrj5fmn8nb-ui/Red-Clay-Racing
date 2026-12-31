@@ -1,0 +1,36 @@
+/* Drift carts: little electric ones with hard, slippery back wheels, parked by the casino and out by the street. This is the cart itself and where they stand.
+   Every cart faces +z and stands on y = 0. How it slides is in drive.js, getting in and out in hangout.js. */
+(function (root) {
+'use strict';
+const T = THREE, { sin, cos, PI, min, max } = Math, clamp = (v, a, b) => max(a, min(b, v)), K = '#17181b', D = '#26282e', S = '#b9bfc6', HOT = '#ff6a13', COL = ['#e8461e', '#1fa7b8', '#f2b51d', '#7b3fc4'];
+const WR = .135, RR = .12, FZ = .44, RZ = -.44, FX = .40, RX = .43, SEAT = -.20; let GL = null; const glow = () => GL ??= new T.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+const PHYS = Drive.spec({ cart: 1, A: 7, top: 10.5, wb: .88, st: .60, brk: 8, back: 3, grip: 9.5, slip: 7.2, rub: 2.4 });
+/* where they stand: [x, z, which way] in the hall's numbers and in the strip's */
+const LOTS = [[17.2, 19.0, 20.8, 22.6].map(x => [x, 7.6, PI]), [-29.4, -27.6, -25.8, -24.0].map(x => [x, -58.0, PI])];
+
+function wheel(k, x, y, z, r, w, Q) { const n = [12, 20, 28][Q]; k.add(new T.CylinderGeometry(r, r, w, n).rotateZ(PI / 2).translate(x, y, z), K, 1); for (const s of [-1, 1]) k.add(new T.CylinderGeometry(r * .62, r * .62, .008, n).rotateZ(PI / 2).translate(x + s * (w / 2 + .002), y, z), S, 2); if (Q) for (let i = 0; i < 5; i++) { const a = i / 5 * 2 * PI; k.add(new T.BoxGeometry(w + .012, r * .5, .022).translate(0, r * .32, 0).rotateX(a).translate(x, y, z), D, 2); } }
+function frame(k, L, Q, c) {
+  /* floor pan, side pods, a bumper all the way round */
+  k.box(0, .115, -.02, .50, .035, 1.16, D, 1); for (const s of [-1, 1]) { k.loft([[-.30, .150, .055, .075, 4], [-.16, .165, .095, .085, 4], [.12, .165, .095, .085, 4], [.27, .150, .060, .070, 4]].map(q => q), c, 0, s * .335); L.box(s * .30, .088, -.02, .010, .010, .60, '#38f0dc'); }
+  const Y = .165, B = [[-.30, Y, .74], [-.46, Y, .62], [-.545, Y, .40], [-.555, Y, 0], [-.555, Y, -.40], [-.46, Y, -.64], [-.24, Y, -.70], [.24, Y, -.70], [.46, Y, -.64], [.555, Y, -.40], [.555, Y, 0], [.545, Y, .40], [.46, Y, .62], [.30, Y, .74], [-.30, Y, .74]]; k.bend(B, .034, K, 1); k.bend(B.map(p => [p[0] * .985, p[1] + .030, p[2] * .985]), .011, HOT, 0);
+  /* nose with a number plate and lights */ k.box(0, .235, .60, .42, .13, .20, c, 0); k.box(0, .315, .55, .34, .035, .24, c, 0); k.box(0, .245, .704, .20, .10, .008, '#f4f1ec', 0); for (const s of [-1, 1]) L.box(s * .155, .245, .704, .066, .040, .010, '#fff4d8');
+  /* seat */ k.box(0, .205, SEAT + .02, .40, .07, .38, K, 1); k.box(0, .43, SEAT - .20, .38, .46, .07, K, 1); k.box(0, .43, SEAT - .245, .34, .42, .03, c, 0); for (const s of [-1, 1]) { k.box(s * .205, .30, SEAT - .02, .05, .17, .34, K, 1); k.cyl([s * .15, .16, SEAT - .26], [s * .15, .62, SEAT - .255], .013, S, 2); }
+  /* motor and battery behind */ k.box(0, .235, -.555, .40, .15, .17, D, 0); if (Q) for (let i = 0; i < 6; i++) k.box(0, .19 + i * .02, -.645, .32, .006, .012, S, 2); for (const s of [-1, 1]) L.box(s * .15, .27, -.644, .07, .030, .010, '#ff2a1a'); k.cyl([-RX, RR, RZ], [RX, RR, RZ], .018, S, 2); k.cyl([-FX + .07, WR, FZ], [FX - .07, WR, FZ], .016, S, 2);
+  /* the whip with a flag */ k.cyl([.20, .22, -.62], [.23, 1.38, -.70], .006, '#e8e4d8', 1, .003); const f = new T.BufferGeometry(); f.setAttribute('position', new T.Float32BufferAttribute([.226, 1.36, -.70, .222, 1.20, -.69, .226, 1.28, -.93, .226, 1.36, -.70, .226, 1.28, -.93, .222, 1.20, -.69], 3)); f.computeVertexNormals(); k.add(f, HOT, 1);
+}
+function column(k, Q) { k.cyl([0, .20, .46], [0, .545, .155], .013, D, 2); const m = new T.TorusGeometry(.125, .015, [5, 8, 10][Q], [14, 22, 30][Q]); m.rotateX(-.86).translate(0, .555, .148); k.add(m, K, 1); k.box(0, .553, .150, .20, .012, .034, D, 1); }
+/* one to drive: the front wheels and the steering wheel turn, all four roll */
+function build(q, i = 0) {
+  const Q = clamp(q, 0, 2), g = new T.Group(), all = [], put = (x, to, lit) => { for (const m of x.mesh(to)) { if (lit) { m.material = glow(); m.castShadow = false; } all.push(m); } }, k = Parts.kit(q), L = Parts.kit(q); frame(k, L, Q, COL[i % 4]); column(k, Q); put(k, g); put(L, g, 1);
+  const wh = [[-FX, WR, FZ, WR, .11, 1], [FX, WR, FZ, WR, .11, 1], [-RX, RR, RZ, RR, .15, 0], [RX, RR, RZ, RR, .15, 0]].map(([x, y, z, r, w, f]) => { const h = new T.Group(), a = new T.Group(), b = Parts.kit(q); h.position.set(x, y, z); h.add(a); g.add(h); wheel(b, 0, 0, 0, r, w, Q); put(b, a); h.a = a; h.f = f; return h; });
+  return { g, set(st, roll) { for (const h of wh) { if (h.f) h.rotation.y = st; h.a.rotation.x = roll; } }, drop() { g.parent && g.parent.remove(g); for (const m of all) m.geometry.dispose(); } };
+}
+/* the parked ones, with a rail and a sign behind them. n: 0 in the hall, 1 outside. take(i): that one is out */
+function stand(sc, q, n, solids) {
+  const Q = clamp(q, 0, 1), list = LOTS[n], own = [], box = []; list.forEach(([x, z, a], i) => { const k = Parts.kit(Q), L = Parts.kit(Q), g = new T.Group(); frame(k, L, Q, COL[i % 4]); column(k, Q); for (const [u, v, w, r, d] of [[-FX, WR, FZ, WR, .11], [FX, WR, FZ, WR, .11], [-RX, RR, RZ, RR, .15], [RX, RR, RZ, RR, .15]]) wheel(k, u, v, w, r, d, Q); k.mesh(g); const lit = new T.Group(); L.mesh(lit); lit.children.slice().forEach(m => { m.material = glow(); m.castShadow = false; g.add(m); }); g.position.set(x, 0, z); g.rotation.y = a; g.traverse(m => m.userData.keep = 1); sc.add(g); const s = [x - .5, z - .66, x + .5, z + .66, .62], home = [...s]; solids.push(s); own.push({ g, s, home }); });
+  const BX = new T.BoxGeometry(1, 1, 1); BX.deleteAttribute('uv'); const mx = (list[0][0] + list[3][0]) / 2, bz = list[0][1] + 1.25, w = 7.4, add = (c, x, y, z, a, b, d) => box.push([BX, c, x, y, z, 0, a, b, d]); add('#26282e', mx, .06, bz, w, .12, .30); add('#3a3d44', mx, .50, bz, w, .10, .10); for (const e of [-1, 0, 1]) add('#26282e', mx + e * (w / 2 - .1), .28, bz, .12, .5, .12); for (const e of [-1, 1]) add('#26282e', mx + e * (w / 2 - .1), 1.2, bz, .08, 2.4, .08); add('#17181c', mx, 2.34, bz, w, .62, .10); add(HOT, mx, 2.67, bz, w + .06, .05, .14); add(HOT, mx, 2.01, bz, w + .06, .04, .14); solids.push([mx - w / 2, bz - .16, mx + w / 2, bz + .16, 2.6]);
+  const m = new T.Mesh(World.merge(box), new T.MeshLambertMaterial({ vertexColors: true })); m.castShadow = q > 0; m.userData.keep = 1; sc.add(m); const signs = [0, 1].map(b => { const s = Hall.neon('Drift Carts', '#ff5a2a', .46); s.position.set(mx, 2.33, bz + (b ? .07 : -.07)); s.rotation.y = b ? 0 : PI; s.userData.keep = 1; s.traverse(o => o.userData.keep = 1); sc.add(s); return s; }); let out = -1;
+  return { take(i) { if (i == out) return; out = i; own.forEach((o, j) => { o.g.visible = j != i; for (let k = 0; k < 4; k++) o.s[k] = j == i ? 9e5 : o.home[k]; }); }, drop() { for (const o of own) { sc.remove(o.g); o.g.traverse(x => x.geometry && x.geometry.dispose()); } sc.remove(m, ...signs); m.geometry.dispose(); m.material.dispose(); for (const s of signs) s.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.map && o.material.map.dispose(); o.material.dispose(); } }); } };
+}
+root.Cart = { build, stand, LOTS, PHYS, SEAT, WR, TOP: PHYS.top };
+})(this);

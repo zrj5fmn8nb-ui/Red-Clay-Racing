@@ -1,0 +1,73 @@
+/* How cars drive on pavement anywhere in the Red Clay Casino: the drag cars off the starting line, your race cars on the street and the drift carts.
+   Two tires, one in front and one in back. The back one spins up under power and lets go sideways, which is what makes a donut.
+   A car points along (sin a, cos a). Plus is left for the steering, the yaw rate w and the sideways speed. */
+(function (root) {
+'use strict';
+const { sin, cos, tan, atan, atan2, min, max, abs, sign, sqrt, exp, hypot, random, PI } = Math, clamp = (v, a, b) => max(a, min(b, v)), G = 9.81, mix1 = (a, b, k) => a + (b - a) * k;
+const bite = x => sin(1.5 * atan(x));                                                    // sideways grip against slip angle: climbs, peaks, eases off
+
+/* k: { A pull in first gear, top speed, box share of top speed per gear, wb wheelbase, muF, muR grip, st most steering, lim how much of it is left at speed } */
+const spec = k => ({ A: 9, top: 40, box: [1], wb: 2.5, muF: 1.1, muR: 1.2, st: .62, lim: 17, stiff: 9, rear: .56, rev: 7000, turn: 1, bite: 1, fall: .8, ...k });      // bite: extra pull the slicks have going straight, fall: how much weaker each higher gear pulls
+
+/* The drift cart. It either grips or drifts (q goes from 0 to 1), and in a drift the wheel sets how far sideways it hangs: into the turn for more, the other way to straighten it or swing it over.
+   The handbrake starts one, and so does full gas with full steering. Letting off the gas ends it */
+function slide(o, i, K, dt) {
+  const n = max(1, Math.ceil(dt * 120)), h = dt / n, gas = clamp(i.gas, 0, 1), br = clamp(i.br, 0, 1), st = clamp(i.st, -1, 1); o.q ||= 0; o.w ||= 0; o.str ||= 0; const s0 = hypot(o.vx, o.vz);
+  for (let j = 0; j < n; j++) {
+    let S = hypot(o.vx, o.vz), u = o.vx * sin(o.a) + o.vz * cos(o.a); o.str += (st * K.st / (1 + S * .05) - o.str) * min(1, h * 14);
+    if (u < -.05 && S < 5 && gas < .1 || u < -.3 && o.q < .2 || S < .35 && br > .15 && gas < .1) { /* backing up */ o.q = 0; u += ((br > .15 && gas < .1 ? -K.back * br : 0) - u) * min(1, h * (gas > .1 ? 7 : 2.6)); o.w = u * tan(o.str) / K.wb; o.a += o.w * h; o.vx = u * sin(o.a); o.vz = u * cos(o.a); o.x += o.vx * h; o.z += o.vz * h; continue; }
+    let d = S > .15 ? atan2(o.vx, o.vz) : o.a, b = atan2(sin(o.a - d), cos(o.a - d)); const full = gas > .9 && abs(st) > .92; o.ft = full ? (o.ft || 0) + h : 0;
+    if (i.hb && abs(st) > .12 && S > 2 || o.ft > .28) o.q = min(1, o.q + h * 5); else if (gas < .35 || br > .3) o.q = max(0, o.q - h * 2.8); else if (abs(st) < .15) o.q = max(0, o.q - h * .9); else if (abs(b) < .10 && !i.hb) o.q = max(0, o.q - h * 1.5);
+    const q = o.q, dir = abs(b) > .08 ? sign(b) : sign(st), want = q * clamp(dir * .34 + st * .84, -1.18, 1.18), side = sin(b), cap = ((1 - q) * K.grip + q * K.slip) / max(S, .6);
+    let turn = (1 - q) * S * tan(o.str) / K.wb + q * (side * .16 * (S + 5) + st * (.25 + 1.5 * max(0, 1 - S / 5))); turn = clamp(turn, -cap - q * max(0, 2.4 - S * .5), cap + q * max(0, 2.4 - S * .5));
+    o.w = turn + clamp((want - b) * 7, -4.2, 4.2); if (S < .3 && gas < .05) o.w *= S / .3;
+    S += (gas * K.A * max(0, 1 - (S / K.top) ** 2) * (1 - .42 * q * abs(side)) - q * abs(side) * K.rub * (S > .8 ? 1 : 0) - br * K.brk * (S > .1 ? 1 : 0) - (i.hb ? 3.4 * (S > .1 ? 1 : 0) * (1 - q * .7) : 0) - (gas < .05 ? .9 + S * .12 : 0)) * h; S = max(0, S);
+    d += turn * h; o.a += o.w * h; o.vx = S * sin(d); o.vz = S * cos(d); o.x += o.vx * h; o.z += o.vz * h;
+  }
+  o.a = atan2(sin(o.a), cos(o.a)); o.u = o.vx * sin(o.a) + o.vz * cos(o.a); o.v = o.vx * cos(o.a) - o.vz * sin(o.a); o.sp = hypot(o.vx, o.vz); o.acc = dt ? (o.sp - s0) / dt : 0; o.gas = gas; o.br = br; o.hb = i.hb ? 1 : 0; o.spin = o.q * gas * .6; o.slip = o.sp > .8 ? clamp(abs(o.v) / 4, 0, 1) : 0; return [];
+}
+/* o: { x, z middle of the car, a, vx, vz, w, g gear, rpm, spin, str }. i: { gas, br, st, hb, up, dn, man }. Returns what happened */
+function step(o, i, K, dt) {
+  if (K.cart) return slide(o, i, K, dt); const ev = [], n = max(1, Math.ceil(dt * 240)), h = dt / n, lf = K.wb * K.rear, lr = K.wb - lf, kk = lf * lr * 1.05, N = K.box.length - 1; o.g ??= 0; o.spin ||= 0; o.w ||= 0; o.gap ||= 0; o.str ||= 0;
+  const gas = o.boom ? 0 : clamp(i.gas, 0, 1), br = clamp(i.br, 0, 1); let u = o.vx * sin(o.a) + o.vz * cos(o.a);
+  if (i.up || i.dn) { o.man = 1; const g = clamp(o.g + (i.up ? 1 : -1), 0, N); if (g != o.g && !(i.dn && u > K.top * K.box[g] * 1.12)) { o.g = g; o.gap = .06; ev.push('shift'); } }
+  /* brake and gas together while it stands: the two-step. Steer as well and the back comes round */
+  const still = abs(u) < 2.2 && hypot(o.vx, o.vz) < 3.4, two = !K.cart && gas > .45 && br > .3 && still && abs(i.st) < .45, burn = gas > .45 && still && !two && (i.hb || br > .3); o.two = two ? 1 : 0; o.burn = burn && !br ? 1 : 0;
+  if (two) { if ((o.tc = (o.tc || 0) - dt) <= 0) { o.tc = .075 + random() * .075; ev.push('pop'); } } else o.tc = 0;
+  for (let q = 0; q < n; q++) {
+    const s = sin(o.a), c = cos(o.a); u = o.vx * s + o.vz * c; let v = o.vx * c - o.vz * s; const sp = hypot(u, v), back = u < -.3 ? -1 : 1;
+    /* the wheel gives less at speed, and in a slide the front tires swing toward where the car is going on their own */
+    const lim = K.st / (1 + (max(0, sp - 3) / K.lim) ** 1.25), slide = u > 2 ? atan2(v + o.w * lf, u) : 0, d = clamp(i.st * lim + slide * (K.self ?? .7) * clamp((u - 2) / 4, 0, 1), -K.st * 1.12, K.st * 1.12); o.str += (d - o.str) * min(1, h * 16);
+    /* motor: each gear pulls hardest in its middle and stops at the limiter */
+    const top = K.top * K.box[o.g], wheel = max(abs(u), 0) + o.spin * (K.cart ? 3 : 9 + K.A * .25) * gas, x = wheel / top; o.gap = max(0, o.gap - h); let F = 0;
+    if (gas > .02 && !two && !(u < -.6 && br > gas)) { const pull = K.A * (K.box[0] / K.box[o.g]) ** K.fall * clamp(1.05 - 1.5 * (x - .62) ** 2, .45, 1.05) * (x > 1 ? max(0, 1 - (x - 1) * 16) : 1); F = gas * pull * (o.gap > 0 ? .1 : 1); if (x > 1.01 && gas > .5 && !K.cart && (o.lc = (o.lc || 0) - h) <= 0) { o.lc = .09 + random() * .06; ev.push('pop'); } }
+    const rev = br > .15 && u < .6 && gas < .1 ? 1 : 0; if (rev) F = -br * min(5, K.A) * max(0, 1 + u / (K.cart ? 3.5 : 7));
+    if (!o.man && !i.man && !rev && o.gap <= 0) { if (o.g < N && x > .965 && (abs(u) > top * .5 || o.spin < .3)) { o.g++; o.gap = .06; o.wait = .9; ev.push('shift'); } else if (o.g > 0 && (o.wait = (o.wait || 0) - h) <= 0 && abs(u) < K.top * K.box[o.g - 1] * .58) o.g--; }
+    /* weight moves back under power, and the back tires share their grip between pushing and holding sideways */
+    const R = K.muR * G * (K.rear + clamp(F / G, -.6, .8) * .22), Fr = K.muF * G * (1 - K.rear - clamp(F / G, -.6, .8) * .12) * 1, RT = R * mix1(K.bite, 1, clamp(abs(i.st) * 2.4 - .1 + (abs(v) > 2.5 ? 1 : 0), 0, 1)); let push = F, hold = 1;
+    if (burn) { o.spin += (1 - o.spin) * min(1, h * 6); push = abs(i.st) > .3 ? R * .30 : R * .02; }
+    else { const over = abs(F) / RT + (abs(i.st) > .5 && gas > .8 && sp < 13 ? (K.loose ?? .35) : 0); if (over > 1 && !rev) o.spin = min(1, o.spin + h * 3.4 * min(1.6, over - .85)); else o.spin = max(0, o.spin - h * (gas < .35 ? 5 : 1.5 * (1.15 - over))); if (abs(push) > RT) push = sign(push) * RT; push *= 1 - .30 * o.spin; }
+    const hb = i.hb && !burn && u > .4; hold = hb ? .22 : K.clay ? max(.55, sqrt(max(0, 1 - (push / RT) ** 2 * .5)) * (1 - .28 * o.spin)) : max(.16, sqrt(max(0, 1 - (push / RT) ** 2 * .72)) * (1 - .70 * o.spin)); if (hb) push -= R * .42 * sign(u);
+    if (!rev && br > .02 && !two && abs(u) > .15) push -= sign(u) * br * ((K.brk || 8.5) + max(0, abs(u) - 25) * (K.ab || 0)) * (burn ? 0 : 1); push -= u * (gas > .05 ? .02 : .16) + u * abs(u) * (K.drag ?? .0011) * 1.0;
+    const e = max(1.1, abs(u)), af = atan2(v + o.w * lf, e) - o.str * back, ar = atan2(v - o.w * lr, e); let Yf = -Fr * bite(af * K.stiff), Yr = -R * hold * bite(ar * K.stiff * 1.1); if (burn && !i.hb) { Yf *= 1.4; }
+    /* walking pace: roll instead of slide, or the tires would buzz */
+    const slow = clamp((sp - .4) / 2.6, 0, 1), loose = max(slow, clamp(o.spin * 2.5 - .4, 0, 1)), w0 = u * tan(o.str) / K.wb;
+    let du = push - Yf * sin(o.str) * loose + v * o.w * loose, dv = Yf * cos(o.str) + Yr - u * o.w, dw = (lf * Yf * cos(o.str) - lr * Yr) / kk; dw -= o.w * .5; if (K.clay && u > 2) { /* on clay it hangs its back end out and stays there: past a good angle it comes back by itself, unless you pull the handbrake */ const b = atan2(v, u), x = abs(b) - .34; dw -= o.w * 1.6; if (x > 0 && !hb) dw += sign(b) * x * 26 - (o.w * b < 0 ? o.w * 3 : 0); } if (burn && abs(i.st) > .3) dw += (i.st * 3.4 * K.turn - o.w) * 4;
+    /* gas down, wheel over, back tires lit: round it goes */ else if (!K.clay && o.spin > .35 && gas > .6 && abs(i.st) > .55 && sp < 11 && u > -1) { dw += (i.st * 2.9 * K.turn - o.w) * 3.4 * o.spin; du -= u * .8 * o.spin; }
+    u += du * h; v += dv * h * loose; o.w += dw * h * loose; if (loose < 1) { const f = min(1, h * 14 * (1 - loose)); v -= v * f; o.w += (w0 - o.w) * f; } o.w = clamp(o.w, -5.5, 5.5); if (!gas && !rev && abs(u) < .12) { u = 0; } if (br > .1 && !rev && gas < .1 && abs(u) < .2) u = 0; if (two) { u *= 1 - min(1, h * 12); v *= 1 - min(1, h * 12); o.w *= 1 - min(1, h * 12); }
+    o.a += o.w * h; const s2 = sin(o.a), c2 = cos(o.a); o.vx = u * s2 + v * c2; o.vz = u * c2 - v * s2; o.x += o.vx * h; o.z += o.vz * h; o.acc = (o.acc || 0) + (du - (o.acc || 0)) * min(1, h * 9);
+    const want = o.boom ? .05 : two ? .74 + .05 * sin(o.n = (o.n || 0) + h * 60) : max(.24 + gas * .12, min(1.02, wheel / top)); o.rpm = (o.rpm || .25) + (want - (o.rpm || .25)) * min(1, h * (two ? 16 : 11));
+  }
+  o.a = atan2(sin(o.a), cos(o.a)); o.u = u; o.v = o.vx * cos(o.a) - o.vz * sin(o.a); o.sp = hypot(o.vx, o.vz); o.gas = gas; o.br = br; o.hb = i.hb ? 1 : 0; o.slip = abs(u) > 1.5 || abs(o.v) > 1.5 ? clamp(max(abs(o.v) / 5 * (o.sp > 2 ? 1 : 0), o.spin), 0, 1) : o.spin; return ev;
+}
+/* pushed out of something by (dx, dz): take away the speed that went into it. Returns how hard it hit */
+function hit(o, dx, dz, soft = .25) { const d = hypot(dx, dz); if (d < 1e-5) return 0; const nx = dx / d, nz = dz / d, k = o.vx * nx + o.vz * nz; if (k >= 0) return 0; o.vx -= nx * k * (1 + soft); o.vz -= nz * k * (1 + soft); o.vx *= .985; o.vz *= .985; o.w = (o.w || 0) * .7 + clamp((sin(o.a) * nz - cos(o.a) * nx) * k * .05, -1.2, 1.2) * -1; return -k; }
+/* boxes [x0, z0, x1, z1, height], and other cars [x, z, radius], against a car made of circles. Moves it out and says how hard it was */
+function bump(o, len, r, solids, cars = [], y = .3) {
+  const m = max(1, Math.ceil((len - r) / 1.5)), s = sin(o.a), c = cos(o.a); let hard = 0; const out = (dx, dz, at) => { o.x += dx; o.z += dz; hard = max(hard, hit(o, dx, dz)); o.a += clamp((c * dx - s * dz) * at * .10, -.04, .04); };
+  for (let i = 0; i <= m; i++) { const at = (i / m - .5) * (len - r * 2); for (const b of solids) { const x = o.x + s * at, z = o.z + c * at; if (b[4] < y || x < b[0] - r || x > b[2] + r || z < b[1] - r || z > b[3] + r) continue; const qx = clamp(x, b[0], b[2]), qz = clamp(z, b[1], b[3]), dx = x - qx, dz = z - qz, q = hypot(dx, dz); if (q >= r) continue; if (q > 1e-4) out(dx / q * (r - q), dz / q * (r - q), at); else { const e = [x - b[0], b[2] - x, z - b[1], b[3] - z], j = e.indexOf(min(...e)), k = e[j] + r; out(j == 0 ? -k : j == 1 ? k : 0, j == 2 ? -k : j == 3 ? k : 0, at); } }
+    for (const p of cars) { const x = o.x + s * at, z = o.z + c * at, dx = x - p[0], dz = z - p[1], q = hypot(dx, dz), R = r + p[2]; if (q < R && q > 1e-3) out(dx / q * (R - q) * .7, dz / q * (R - q) * .7, at); } }
+  return hard;
+}
+root.Drive = { spec, step, hit, bump };
+})(this);

@@ -1,0 +1,47 @@
+/* The parts bin for small models: tubes, plates, lofted bodies and printed panels. Everything of one finish ends up in one mesh. air.js builds the airplanes from it. */
+(function (root) {
+'use strict';
+const T = THREE, { sin, cos, tan, PI, min, max, abs, sign, hypot, atan2 } = Math, V = (x, y, z) => new T.Vector3(x, y, z), mix = (a, b, k) => a + (b - a) * k;
+const K = '#17181b', D = '#23252a', S = '#b4bac1', G = '#8b9199', W = '#eceae4';
+
+/* ---------- the parts bin: everything of one finish ends up in one mesh ---------- */
+class Kit {
+  constructor(skin) { this.p = [[], [], [], []]; this.n = [[], [], [], []]; this.c = [[], [], [], []]; this.u = []; this.skin = skin; }                          // plastic, rubber and cloth, metal
+  add(g, col, f = 0) { const q = g.index ? g.toNonIndexed() : g, c = new T.Color(col).convertSRGBToLinear(), P = q.attributes.position.array, N = q.attributes.normal.array, a = this.p[f], b = this.n[f], d = this.c[f]; for (let i = 0; i < P.length; i++) { a.push(P[i]); b.push(N[i]); } for (let i = 0; i < P.length; i += 3) d.push(c.r, c.g, c.b); if (q != g) q.dispose(); g.dispose(); return this; }
+  cyl(a, b, r, col, f = 2, r2 = r, n = 14) { const d = V(...b).sub(V(...a)), L = d.length(); return this.add(new T.CylinderGeometry(r2, r, L, n).translate(0, L / 2, 0).applyMatrix4(new T.Matrix4().makeRotationFromQuaternion(new T.Quaternion().setFromUnitVectors(V(0, 1, 0), d.normalize()))).translate(...a), col, f); }
+  bend(pts, r, col, f = 2, n = 8) { return this.add(new T.TubeGeometry(new T.CatmullRomCurve3(pts.map(p => V(...p)), false, 'catmullrom', .4), pts.length * (Q ? 7 : 4), r, Q ? n : 6), col, f); }
+  box(x, y, z, w, h, d, col, f = 0, rx = 0) { return this.add(new T.BoxGeometry(w, h, d).rotateX(rx).translate(x, y, z), col, f); }
+  /* a flat panel cut to a side profile: points are [z, y], from x = a to x = b, with a rolled edge */
+  plate(pts, a, b, col, f = 0, bev = .006, round = .012) {
+    const s = new T.Shape(), n = pts.length, at = (i, j, d) => { const p = pts[(i + n) % n], q = pts[(j + n) % n], l = hypot(q[0] - p[0], q[1] - p[1]), k = min(d, l * .45) / l; return [mix(p[0], q[0], k), mix(p[1], q[1], k)]; }; for (let i = 0; i < n; i++) { const A = at(i, i - 1, round), B = at(i, i + 1, round); i ? s.lineTo(...A) : s.moveTo(...A); s.quadraticCurveTo(...pts[i], ...B); }
+    const t = abs(b - a), e = min(bev, t * .4); return this.add(new T.ExtrudeGeometry(s, { depth: t - 2 * e, bevelEnabled: Q > 0, bevelThickness: e, bevelSize: e, bevelOffset: -e, bevelSegments: Q > 1 ? 2 : 1, curveSegments: 3 }).translate(0, 0, e).rotateY(-PI / 2).translate(max(a, b), 0, 0), col, f); }
+  pair(pts, a, b, col, f, bev, r) { for (const q of [-1, 1]) this.plate(pts, a * q, b * q, col, f, bev, r); return this; }
+  /* a beam of width w that follows a line of [z, y] points */
+  beam(l, w, a, b, col, f = 2, two = true) { const L = [], R = [], n = l.length; for (let i = 0; i < n; i++) { const p = l[max(0, i - 1)], q = l[min(n - 1, i + 1)], d = hypot(q[0] - p[0], q[1] - p[1]), x = -(q[1] - p[1]) / d, y = (q[0] - p[0]) / d, k = Array.isArray(w) ? w[i] : w; L.push([l[i][0] + x * k / 2, l[i][1] + y * k / 2]); R.unshift([l[i][0] - x * k / 2, l[i][1] - y * k / 2]); } const P = [...L, ...R]; return two ? this.pair(P, a, b, col, f, .005, .01) : this.plate(P, a, b, col, f, .005, .01); }
+  /* a rounded body: sections of [z, middle y, half height, half width, squareness, drop at the edges] */
+  loft(sec, col, f = 0, open = false) {
+    const m = Q > 1 ? 18 : Q ? 14 : 8, sub = Q > 1 ? 4 : Q ? 3 : 1, C = sec[0].map((_, j) => sec.map(s => s[j] ?? 0)), n = (sec.length - 1) * sub, cr = (a, t) => { const i = min(a.length - 2, Math.floor(t)), u = t - i, p = a[max(0, i - 1)], q = a[i], r = a[i + 1], s = a[min(a.length - 1, i + 2)]; return q + .5 * u * (r - p + u * (2 * p - 5 * q + 4 * r - s + u * (3 * (q - r) + s - p))); }, P = [], I = [];
+    for (let i = 0; i <= n; i++) { const [z, y, h, w, e, d] = C.map(a => cr(a, i / sub)); for (let j = 0; j < m; j++) { const a = j / m * 2 * PI, c = cos(a), s = sin(a), k = 2 / max(1.6, e || 2), x = sign(c) * abs(c) ** k; P.push(x * w, y + sign(s) * abs(s) ** k * h - (d || 0) * x * x, z); } }
+    for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) { const a = i * m + j, b = i * m + (j + 1) % m; I.push(a, b, a + m, b, b + m, a + m); } if (!open) for (const [i, s] of [[0, 1], [n, 0]]) { const o = P.length / 3; let y = 0; for (let j = 0; j < m; j++) y += P[(i * m + j) * 3 + 1] / m; P.push(0, y, P[i * m * 3 + 2]); for (let j = 0; j < m; j++) { const a = i * m + j, b = i * m + (j + 1) % m; s ? I.push(o, b, a) : I.push(o, a, b); } }
+    const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(P, 3)); g.setIndex(I); g.computeVertexNormals(); return this.add(g, col, f); }
+  /* a printed panel: f(u, v) gives the point, uv(u, v, point) where it sits on the graphics sheet, roll(point, u, v) turns the outer edge in so it looks thick */
+  grid(nu, nv, f, uv, roll, flip) {
+    const P = [], U = [], I = [], w = nu + 3, k = v => max(0, min(1, v)); for (let j = -1; j <= nv + 1; j++) for (let i = -1; i <= nu + 1; i++) { const u = k(i / nu), v = k(j / nv), p = f(u, v); U.push(...uv(u, v, p)); P.push(...(i < 0 || j < 0 || i > nu || j > nv ? roll(p, u, v) : p)); }
+    for (let j = 0; j < nv + 2; j++) for (let i = 0; i < nu + 2; i++) { const a = j * w + i; flip ? I.push(a, a + w, a + 1, a + 1, a + w, a + w + 1) : I.push(a, a + 1, a + w, a + 1, a + w + 1, a + w); }
+    const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(P, 3)); g.setAttribute('uv', new T.Float32BufferAttribute(U, 2)); g.setIndex(I); g.computeVertexNormals(); const q = g.toNonIndexed(); for (const [to, n] of [[this.p[3], 'position'], [this.n[3], 'normal'], [this.u, 'uv']]) for (const v of q.attributes[n].array) to.push(v); g.dispose(); q.dispose(); return this; }
+  /* a side panel between a top and a bottom edge, both lists of [z, y, x]. q: which side, dy: how much taller this bike is */
+  side(top, bot, q, dy, bulge = .012) { const a = line(top), c = line(bot); return this.grid(Q > 1 ? 24 : Q ? 14 : 7, Q > 1 ? 9 : Q ? 6 : 3, (u, v) => { const A = a(u), B = c(u); return [q * (mix(A[2], B[2], v) + bulge * sin(v * PI)), mix(A[1], B[1], v) + dy, mix(A[0], B[0], v)]; }, (u, v, p) => sideUV(q, p[2], p[1] - dy), p => [p[0] - q * .013, p[1], p[2]], q > 0); }
+  /* a fender: a line of [z, y, half width, crown]. put: where each point goes, r: its box on the sheet */
+  fender(l, r, put = p => p, lip = .012) { const a = line(l); return this.grid(Q > 1 ? 26 : Q ? 14 : 7, Q > 1 ? 10 : Q ? 6 : 4, (u, v) => { const [z, y, w, c] = a(u), x = v * 2 - 1; return put([x * w, y - c * x * x + .006 * max(0, 1 - abs(x) * 3.2), z]); }, (u, v) => [(r[0] + r[2] * u) / 1024, 1 - (r[1] + r[3] * v) / 1024], (p, u, v) => { const [z, y, w, c] = a(u), x = v * 2 - 1; return put([x * (w - .002), y - c * x * x - lip, z]); }, l[0][0] > l[1][0]); }
+  /* a coil spring over its shock */
+  shock(a, b, r, col) { const A = V(...a), B = V(...b), d = B.clone().sub(A), L = d.length(); this.cyl(a, b, r * .38, S, 2); this.cyl(a, A.clone().addScaledVector(d, .42).toArray(), r * .62, D, 2); const n = Q > 1 ? 60 : Q ? 36 : 0; if (!n) return this.cyl(A.addScaledVector(d, .2).toArray(), b, r * .9, col, 0); const u = d.clone().normalize(), x = V(1, 0, 0), y = u.clone().cross(x), p = []; for (let i = 0; i <= n; i++) { const t = i / n, q = t * 6.5 * 2 * PI; p.push(A.clone().addScaledVector(u, L * mix(.2, .94, t)).addScaledVector(x, cos(q) * r).addScaledVector(y, sin(q) * r)); } return this.add(new T.TubeGeometry(new T.CatmullRomCurve3(p), n, r * .2, 5), col, 0); }
+  mesh(to) { const out = []; this.p.forEach((p, i) => { if (!p.length) return; const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(p, 3)); g.setAttribute('normal', new T.Float32BufferAttribute(this.n[i], 3)); i == 3 ? g.setAttribute('uv', new T.Float32BufferAttribute(this.u, 2)) : g.setAttribute('color', new T.Float32BufferAttribute(this.c[i], 3)); const m = new T.Mesh(g, i == 3 ? this.skin : mats()[i]); m.castShadow = true; m.userData.keep = 1; to.add(m); out.push(m); }); return out; }
+}
+/* a smooth line through points of any size */
+const line = l => { const n = l.length - 1; return t => { const f = max(0, min(n, t * n)), i = min(n - 1, Math.floor(f)), u = f - i, p = l[max(0, i - 1)], q = l[i], r = l[i + 1], s = l[min(n, i + 2)]; return q.map((_, j) => q[j] + .5 * u * (r[j] - p[j] + u * (2 * p[j] - 5 * q[j] + 4 * r[j] - s[j] + u * (3 * (q[j] - r[j]) + s[j] - p[j])))); }; };
+/* the sky the shiny parts mirror */
+let ENV = null; const shine = t => { if (ENV == t) return; ENV = t; for (const m of mats()) { m.envMap = t; m.envMapIntensity = .55; m.needsUpdate = true; } };
+let Q = 1, MT = null; const mats = () => MT ??= [[.34, .04], [.86, 0], [.36, .35]].map(([roughness, metalness]) => new T.MeshStandardMaterial({ vertexColors: true, roughness, metalness, side: T.DoubleSide }));
+
+root.Parts = { shine, line, kit: (q, m) => { Q = q; return new Kit(m); }, get sky() { return ENV; } };
+})(this);

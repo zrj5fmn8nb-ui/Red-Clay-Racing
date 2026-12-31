@@ -1,0 +1,95 @@
+/* Fab: the parts bin for anything built rather than raced. Rounded panels, bent sheet, metal trim, printed art and lit signs,
+   all collected into a handful of meshes so a room full of machines stays cheap to draw. */
+(function (root) {
+'use strict';
+const T = THREE, { sin, cos, PI, min, max, abs, floor, round, hypot, atan2 } = Math, C = World.C, BIG = '"Racing Sans One","Arial Black",sans-serif', TXT = '"Barlow Semi Condensed","Arial Narrow",sans-serif';
+const V = (x, y, z) => new T.Vector3(x, y, z), cache = new Map();
+
+/* a box with its edges taken off, at its true size so every edge is the same width */
+function rbox(w, h, d, r) {
+  r = min(r, w / 2.01, h / 2.01, d / 2.01); const key = [w, h, d, r].map(v => v.toFixed(3)).join(); let g = cache.get(key); if (g) return g;
+  const a = w / 2, b = h / 2, c = d / 2, p = [], n = [], q = (P, N) => { for (const i of [0, 1, 2, 0, 2, 3]) { p.push(...P[i]); n.push(...(N[0].length ? N[i] : N)); } }, S = [-1, 1], k = Math.SQRT1_2, t = 1 / Math.sqrt(3);
+  const fl = (P, N) => { const u = V(...P[1]).sub(V(...P[0])), v = V(...P[2]).sub(V(...P[0])); const m = N[0] && N[0].length ? N[0].map((_, i) => N.reduce((s, x) => s + x[i], 0)) : N; if (u.cross(v).dot(V(...m)) < 0) { P = [P[0], P[3], P[2], P[1]]; if (N[0] && N[0].length) N = [N[0], N[3], N[2], N[1]]; } q(P, N); };
+  for (const s of S) { fl([[s * a, -b + r, -c + r], [s * a, b - r, -c + r], [s * a, b - r, c - r], [s * a, -b + r, c - r]], [s, 0, 0]); fl([[-a + r, s * b, -c + r], [a - r, s * b, -c + r], [a - r, s * b, c - r], [-a + r, s * b, c - r]], [0, s, 0]); fl([[-a + r, -b + r, s * c], [a - r, -b + r, s * c], [a - r, b - r, s * c], [-a + r, b - r, s * c]], [0, 0, s]); }
+  /* the edges blend from one face to the next, which reads as a rounded corner */
+  for (const s of S) for (const u of S) { const X = [s, 0, 0], Y = [0, u, 0], Z = [0, 0, u], Y2 = [0, s, 0];
+    fl([[s * a, u * (b - r), -c + r], [s * a, u * (b - r), c - r], [s * (a - r), u * b, c - r], [s * (a - r), u * b, -c + r]], [X, X, Y, Y]);
+    fl([[s * a, -b + r, u * (c - r)], [s * a, b - r, u * (c - r)], [s * (a - r), b - r, u * c], [s * (a - r), -b + r, u * c]], [X, X, Z, Z]);
+    fl([[-a + r, s * b, u * (c - r)], [a - r, s * b, u * (c - r)], [a - r, s * (b - r), u * c], [-a + r, s * (b - r), u * c]], [Y2, Y2, Z, Z]); }
+  for (const x of S) for (const y of S) for (const z of S) { let P = [[x * a, y * (b - r), z * (c - r)], [x * (a - r), y * b, z * (c - r)], [x * (a - r), y * (b - r), z * c]], N = [[x, 0, 0], [0, y, 0], [0, 0, z]]; if (x * y * z < 0) { P = [P[0], P[2], P[1]]; N = [N[0], N[2], N[1]]; } for (let i = 0; i < 3; i++) { p.push(...P[i]); n.push(...N[i]); } }
+  g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(p, 3)); g.setAttribute('normal', new T.Float32BufferAttribute(n, 3)); cache.set(key, g); return g;
+}
+const once = (k, f) => { let g = cache.get(k); if (!g) { g = f(); if (g.index) g = g.toNonIndexed(); cache.set(k, g); } return g; };
+const cylG = (a, b, h, seg) => once(`c${a},${b},${h},${seg}`, () => new T.CylinderGeometry(a, b, h, seg)), sphG = (r, s) => once(`s${r},${s}`, () => new T.SphereGeometry(r, s, max(6, round(s * .7))));
+
+/* a page of printed art: draw(name, w, h, fn) paints a patch, uv(name) says where it went */
+function Atlas(size) {
+  const c = document.createElement('canvas'); c.width = c.height = size; const g = c.getContext('2d'), at = {}; let x = 0, y = 0, row = 0, t = null; g.fillStyle = '#101015'; g.fillRect(0, 0, size, size);
+  return { c, at, draw(name, w, h, fn) { if (at[name]) return name; if (x + w + 4 > size) { x = 0; y += row + 4; row = 0; } if (y + h > size) console.warn('atlas is full', name); at[name] = [x, y, w, h]; row = max(row, h); this.paint(name, fn); x += w + 4; return name; },
+    paint(name, fn) { const [X, Y, w, h] = at[name]; g.save(); g.translate(X, Y); g.beginPath(); g.rect(0, 0, w, h); g.clip(); fn(g, w, h); g.restore(); if (t) t.needsUpdate = true; },
+    uv(name) { const [X, Y, w, h] = at[name], e = .75; return [(X + e) / size, 1 - (Y + h - e) / size, (X + w - e) / size, 1 - (Y + e) / size]; },
+    get tex() { if (!t) { t = new T.CanvasTexture(c); t.encoding = T.sRGBEncoding; t.anisotropy = 8; } return t; }, dispose() { t && t.dispose(); } };
+}
+
+/* what the shiny parts reflect: a dark room with long lights and a bit of color */
+function env(R) {
+  const s = new T.Scene(), B = new T.BoxGeometry(1, 1, 1), add = (c, k, x, y, z, w, h, d) => { const m = new T.Mesh(B, new T.MeshBasicMaterial({ color: C(c).multiplyScalar(k), side: T.DoubleSide })); m.position.set(x, y, z); m.scale.set(w, h, d); s.add(m); };
+  add('#1a1824', 1, 0, 0, 0, 40, 16, 40); for (const x of [-9, -3, 3, 9]) add('#fff4e4', 9, x, 7, 0, 1.2, .1, 26); add('#ff5fd0', 2.2, -19, 2.4, 0, .1, .7, 34); add('#35b8ff', 2.4, 19, 2.4, 0, .1, .7, 34); add('#ffb04a', 1.8, 0, 2.4, -19, 34, .7, .1); add('#7a5cff', 1.8, 0, 2.4, 19, 34, .7, .1); add('#060608', 1, 0, -7.6, 0, 40, .2, 40);
+  const p = new T.PMREMGenerator(R), e = p.fromScene(s, .02), t = e.texture; t.dispose = () => e.dispose(); p.dispose(); s.traverse(o => o.material && o.material.dispose()); B.dispose(); return t;
+}
+
+/* art, lit: atlases. q: graphics level */
+function Kit(R, q, o = {}) {
+  const st = {}, M0 = new T.Matrix4(), M1 = new T.Matrix4(), E = new T.Euler(), Q = new T.Quaternion(), S1 = V(1, 1, 1), base = new T.Matrix4(), art = Atlas(o.size || 2048), lit = Atlas(o.lit || 1024), P = V(), N = V(), nm = new T.Matrix3(), dec = { art: { p: [], n: [], u: [] }, lit: { p: [], n: [], u: [] }, cut: { p: [], n: [], u: [] } }, owned = [];
+  const place = (x, y, z, rx, ry, rz) => { M1.compose(P.set(x, y, z), Q.setFromEuler(E.set(rx, ry, rz, 'YXZ')), S1); return M0.multiplyMatrices(base, M1); };
+  const put = (m, col, g, M) => { const s = st[m] ??= { p: [], n: [], c: [] }, a = g.attributes.position, b = g.attributes.normal, k = C(col); nm.getNormalMatrix(M); for (let i = 0; i < a.count; i++) { P.fromBufferAttribute(a, i).applyMatrix4(M); N.fromBufferAttribute(b, i).applyMatrix3(nm).normalize(); s.p.push(P.x, P.y, P.z); s.n.push(N.x, N.y, N.z); s.c.push(k.r, k.g, k.b); } };
+  const K = {
+    art, lit, q,
+    /* everything after this is measured from a spot on the floor, facing a way */
+    at(x = 0, y = 0, z = 0, ry = 0) { base.compose(V(x, y, z), new T.Quaternion().setFromEuler(new T.Euler(0, ry, 0)), V(1, 1, 1)); return K; }, station(s) { const k = s.m || 1; K.at(s.x, 0, s.z, s.a + PI); base.scale(V(k, k, k)); return K; }, /* raise what comes next, in the station's own size */ lift(y) { base.multiply(new T.Matrix4().makeTranslation(0, y, 0)); return K; },
+    /* m: paint, metal, matte, wood, leather or glow */
+    box(m, c, x, y, z, w, h, d, r = .012, rx = 0, ry = 0, rz = 0) { put(m, c, rbox(w, h, d, r), place(x, y, z, rx, ry, rz)); return K; },
+    cyl(m, c, x, y, z, r, h, r2 = r, rx = 0, ry = 0, rz = 0, seg = 20) { put(m, c, cylG(r, r2, h, seg), place(x, y, z, rx, ry, rz)); return K; },
+    ball(m, c, x, y, z, r, seg = 16) { put(m, c, sphG(r, seg), place(x, y, z, 0, 0, 0)); return K; },
+    geo(m, c, g, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) { put(m, c, g.index ? g.toNonIndexed() : g, place(x, y, z, rx, ry, rz)); return K; },
+    ring(m, c, x, y, z, R0, r, rx = PI / 2, ry = 0, rz = 0, arc = 2 * PI) { put(m, c, once(`t${R0},${r},${arc}`, () => new T.TorusGeometry(R0, r, 8, max(10, round(32 * arc / 6.28)), arc)), place(x, y, z, rx, ry, rz)); return K; },
+    bar(m, c, a, b, r = .02, seg = 10) { const d = V(...b).sub(V(...a)), L = d.length(); M1.compose(V(...a).addScaledVector(d, .5), new T.Quaternion().setFromUnitVectors(V(0, 1, 0), d.normalize()), S1); put(m, c, cylG(r, r, +L.toFixed(3), seg), M0.multiplyMatrices(base, M1)); return K; },
+    /* a run of round tube with proper bends */
+    pipe(m, c, pts, r = .02, bend = .08, seg = 8) { const path = new T.CurvePath(); let a = V(...pts[0]); for (let i = 1; i < pts.length; i++) { const b = V(...pts[i]); if (i < pts.length - 1) { const n = V(...pts[i + 1]), u = a.clone().sub(b), v = n.clone().sub(b), k = min(bend, u.length() / 2.1, v.length() / 2.1), p1 = b.clone().addScaledVector(u.normalize(), k), p2 = b.clone().addScaledVector(v.normalize(), k); path.add(new T.LineCurve3(a, p1)); path.add(new T.QuadraticBezierCurve3(p1, b, p2)); a = p2; } else path.add(new T.LineCurve3(a, b)); } const g = new T.TubeGeometry(path, (pts.length - 1) * 7, r, seg, false); K.geo(m, c, g); g.dispose(); return K; },
+    /* a panel cut to a side view, pts are [z, y], as thick as w and centred on x */
+    side(m, c, x, w, pts, bev = .01) { const s = new T.Shape(); pts.forEach(([z, y], i) => i ? s.lineTo(-z, y) : s.moveTo(-z, y)); const b = min(bev, w / 2.2), g = new T.ExtrudeGeometry(s, { depth: w - b * 2, bevelEnabled: b > 0, bevelThickness: b, bevelSize: b, bevelOffset: -b, bevelSegments: 2, curveSegments: 6 }); K.geo(m, c, g, x - w / 2 + b, 0, 0, 0, PI / 2, 0); g.dispose(); return K; },
+    /* the same, cut to a front view: pts are [x, y], from z back by d */
+    front(m, c, z, d, pts, bev = .01) { const s = new T.Shape(); pts.forEach(([x, y], i) => i ? s.lineTo(x, y) : s.moveTo(x, y)); const b = min(bev, d / 2.2), g = new T.ExtrudeGeometry(s, { depth: d - b * 2, bevelEnabled: b > 0, bevelThickness: b, bevelSize: b, bevelOffset: -b, bevelSegments: 2, curveSegments: 6 }); K.geo(m, c, g, 0, 0, z - d + b); g.dispose(); return K; },
+    /* a printed patch: which sheet, name, middle, size, turn. It faces +z until turned */
+    sheet(on, name, x, y, z, w, h, rx = 0, ry = 0, rz = 0, crop) { const M = place(x, y, z, rx, ry, rz).clone(), [u0, v0, u1, v1] = (on == 'lit' ? lit : art).uv(name), d = dec[on], a = w / 2, b = h / 2, [cu, cv, cw, ch] = crop || [0, 0, 1, 1], U = k => u0 + (u1 - u0) * (cu + cw * k), W = k => v0 + (v1 - v0) * (cv + ch * k); nm.getNormalMatrix(M); N.set(0, 0, 1).applyMatrix3(nm).normalize(); for (const [i, j] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]) { P.set(i ? a : -a, j ? b : -b, 0).applyMatrix4(M); d.p.push(P.x, P.y, P.z); d.n.push(N.x, N.y, N.z); d.u.push(U(i), W(j)); } return K; },
+    print(...a) { return K.sheet('art', ...a); }, lamp(...a) { return K.sheet('lit', ...a); }, cut(...a) { return K.sheet('cut', ...a); },
+    /* a printed patch wrapped over a shape of four corners, in order round the edge */
+    skin(on, name, A, B, C2, D) { const [u0, v0, u1, v1] = (on == 'lit' ? lit : art).uv(name), d = dec[on], L = [A, B, C2, D].map(p => V(...p).applyMatrix4(base)), n = L[1].clone().sub(L[0]).cross(L[3].clone().sub(L[0])).normalize(), U = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]; for (const i of [0, 1, 2, 0, 2, 3]) { d.p.push(L[i].x, L[i].y, L[i].z); d.n.push(n.x, n.y, n.z); d.u.push(...U[i]); } return K; },
+    /* turns it all into meshes. ev: reflections */
+    done(sc, ev) {
+      const std = q > 0, mk = o => { const m = std ? new T.MeshStandardMaterial({ vertexColors: true, envMap: ev, ...o }) : o.shine ? new T.MeshPhongMaterial({ vertexColors: true, specular: C(o.shine), shininess: o.metalness > .5 ? 60 : 90 }) : new T.MeshLambertMaterial({ vertexColors: true }); delete m.shine; return m; }, clean = ({ shine, ...o }) => std ? o : { ...o, shine };
+      const MT = { paint: { roughness: .24, metalness: .04, envMapIntensity: .85, shine: '#777777' }, metal: { roughness: .2, metalness: .95, envMapIntensity: 1.25, shine: '#ffffff' }, matte: { roughness: .82, metalness: 0, envMapIntensity: .35 }, wood: { roughness: .42, metalness: 0, envMapIntensity: .55, shine: '#3a3028' }, leather: { roughness: .55, metalness: 0, envMapIntensity: .5, shine: '#2a2a2a' } }, geo = (s, c) => { const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(s.p, 3)); g.setAttribute('normal', new T.Float32BufferAttribute(s.n, 3)); if (s.c) g.setAttribute('color', new T.Float32BufferAttribute(s.c, 3)); if (s.u) g.setAttribute('uv', new T.Float32BufferAttribute(s.u, 2)); return g; }, add = (g, m, cast) => { const o = new T.Mesh(g, m); o.castShadow = !!cast; o.receiveShadow = true; sc.add(o); owned.push(o); return o; };
+      for (const k in st) { if (k == 'glow') { const o = add(geo(st[k]), new T.MeshBasicMaterial({ vertexColors: true, toneMapped: false })); o.receiveShadow = false; } else add(geo(st[k]), mk(clean(MT[k])), 1); }
+      const pm = (map, x = {}) => std ? new T.MeshStandardMaterial({ map, roughness: .42, envMap: ev, envMapIntensity: .5, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2, ...x }) : new T.MeshLambertMaterial({ map, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2, ...x });
+      if (dec.art.p.length) add(geo(dec.art), pm(art.tex)); if (dec.cut.p.length) add(geo(dec.cut), pm(art.tex, { alphaTest: .4, side: T.DoubleSide }), 1); if (dec.lit.p.length) { const o = add(geo(dec.lit), new T.MeshBasicMaterial({ map: lit.tex, toneMapped: false })); o.receiveShadow = false; } return owned;
+    },
+  };
+  return K;
+}
+
+/* ---------- artwork ---------- */
+const shade = (c, k) => { const v = parseInt(c.slice(1), 16), f = s => max(0, min(255, round(k < 0 ? (v >> s & 255) * (1 + k) : (v >> s & 255) + (255 - (v >> s & 255)) * k))); return `rgb(${f(16)},${f(8)},${f(0)})`; };
+/* racing-style side art: a deep field, sweeping bands, halftone and a title with a shadow */
+function sweep(g, w, h, c1, c2, title, o = {}) {
+  const e = g.createLinearGradient(0, 0, w, h); e.addColorStop(0, shade(c1, -.62)); e.addColorStop(.55, shade(c1, -.18)); e.addColorStop(1, shade(c1, -.55)); g.fillStyle = e; g.fillRect(0, 0, w, h);
+  g.save(); g.translate(w * .5, h * .5); g.rotate(-.2); const L = w * 1.4; [[.30, .16, c1, .55], [.44, .045, c2, 1], [.52, .02, '#ffffff', .9], [-.36, .10, c2, .8], [-.27, .02, '#ffffff', .7], [-.5, .06, c1, .8]].forEach(([y, t, c, a]) => { g.globalAlpha = a; g.fillStyle = c; g.beginPath(); g.moveTo(-L / 2, h * y); g.quadraticCurveTo(0, h * (y - .12), L / 2, h * y * .72); g.lineTo(L / 2, h * (y * .72 + t)); g.quadraticCurveTo(0, h * (y - .12 + t), -L / 2, h * (y + t * .3)); g.fill(); }); g.restore(); g.globalAlpha = 1;
+  g.fillStyle = 'rgba(255,255,255,.13)'; const s = max(6, h / 26); for (let j = 0; j < h / s; j++) for (let i = 0; i < 16; i++) { const r = s * .42 * (1 - i / 16); g.beginPath(); g.arc(w - i * s - (j % 2) * s / 2, j * s, r, 0, 7); g.fill(); }
+  o.extra && o.extra(g, w, h); if (title) word(g, title, w / 2, h * (o.y || .5), h * (o.size || .42), c2, w * .9);
+}
+function word(g, t, x, y, px, c, fit, fill = '#ffffff') { g.save(); g.translate(x, y); g.transform(1, 0, -.12, 1, 0, 0); g.font = `${px}px ${BIG}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; const m = g.measureText(t).width; if (fit && m > fit) g.scale(fit / m, fit / m); g.strokeStyle = '#08070c'; g.lineWidth = px * .3; g.strokeText(t, px * .05, px * .07); g.strokeStyle = c; g.lineWidth = px * .13; g.strokeText(t, 0, 0); g.fillStyle = fill; g.fillText(t, 0, 0); g.restore(); }
+/* a lit sign face */
+function marquee(g, w, h, c1, c2, title) { const e = g.createLinearGradient(0, 0, 0, h); e.addColorStop(0, shade(c1, -.45)); e.addColorStop(.5, c1); e.addColorStop(1, shade(c1, -.55)); g.fillStyle = e; g.fillRect(0, 0, w, h); g.save(); g.translate(w / 2, h / 2); for (let i = 0; i < 28; i++) { g.rotate(PI / 14); g.fillStyle = i % 2 ? 'rgba(255,255,255,.10)' : 'rgba(0,0,0,.08)'; g.beginPath(); g.moveTo(0, 0); g.lineTo(w, -w * .11); g.lineTo(w, w * .11); g.fill(); } g.restore(); g.strokeStyle = c2; g.lineWidth = h * .05; g.strokeRect(h * .05, h * .05, w - h * .1, h * .9); word(g, title, w / 2, h * .54, h * .56, c2, w * .86); }
+function wood(g, w, h, c = '#b9824c', boards = 6, up = 0) { g.fillStyle = c; g.fillRect(0, 0, w, h); let s = 7; const r = () => (s = s * 16807 % 2147483647) / 2147483647, W = up ? h : w, H = up ? w : h; g.save(); if (up) { g.translate(w, 0); g.rotate(PI / 2); } for (let b = 0; b < boards; b++) { const y = b * H / boards, k = r(); g.fillStyle = `rgba(${k > .5 ? '255,226,170' : '70,36,12'},${.04 + r() * .10})`; g.fillRect(0, y, W, H / boards); for (let i = 0; i < 16; i++) { const v = y + r() * H / boards; g.strokeStyle = `rgba(60,28,8,${.05 + r() * .13})`; g.lineWidth = .6 + r() * 1.4; g.beginPath(); g.moveTo(0, v); g.bezierCurveTo(W * .3, v + (r() - .5) * 7, W * .6, v + (r() - .5) * 7, W, v + (r() - .5) * 4); g.stroke(); } if (b) { g.fillStyle = 'rgba(40,18,4,.45)'; g.fillRect(0, y - .7, W, 1.4); } } g.restore(); }
+const digits = (g, t, x, y, px, c = '#ff3b2a') => { g.font = `700 ${px}px "Consolas","Courier New",monospace`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = c; g.globalAlpha = .16; g.fillText(String(t).replace(/\d/g, '8'), x, y); g.globalAlpha = 1; g.shadowColor = c; g.shadowBlur = px * .25; g.fillText(t, x, y); g.shadowBlur = 0; };
+root.Fab = { Kit, Atlas, env, rbox, sweep, marquee, word, wood, digits, shade, BIG, TXT };
+})(this);

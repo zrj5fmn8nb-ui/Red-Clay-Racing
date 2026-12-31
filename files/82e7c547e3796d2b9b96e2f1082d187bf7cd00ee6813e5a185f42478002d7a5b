@@ -1,0 +1,43 @@
+/* The big live screen on the side of the speed shop, facing the pits: a TV camera that follows whoever is racing, with names and times under the picture.
+   It draws the drag strip a second time, small, and only while somebody is close enough and looking at it. */
+(function (root) {
+'use strict';
+const T = THREE, { sin, cos, PI, min, max, abs, floor, hypot, exp } = Math, clamp = (v, a, b) => max(a, min(b, v)), BIG = '"Racing Sans One","Arial Black",sans-serif', TXT = '"Barlow Semi Condensed",Arial,sans-serif';
+const AT = { x: 24.6, y: 4.35, z: 37.16 }, W = 11.2, H = 6.3, BAR = .95;                    // the picture, and the strip with names under it
+const SIZE = [[384, 216, 1 / 12], [640, 360, 1 / 20], [960, 540, 1 / 30]];
+
+function build(sc, q) {
+  const [w, h, every] = SIZE[clamp(q, 0, 2)], rt = new T.WebGLRenderTarget(w, h, { minFilter: T.LinearFilter, magFilter: T.LinearFilter, generateMipmaps: false }); rt.texture.encoding = T.sRGBEncoding;
+  const g = new T.Group(), c = document.createElement('canvas'); c.width = 1024; c.height = 88; const x = c.getContext('2d'), tx = new T.CanvasTexture(c); tx.encoding = T.sRGBEncoding; tx.anisotropy = 4;
+  const pic = new T.Mesh(new T.PlaneGeometry(W, H), new T.MeshBasicMaterial({ map: rt.texture, toneMapped: false, fog: false })), bar = new T.Mesh(new T.PlaneGeometry(W, BAR), new T.MeshBasicMaterial({ map: tx, toneMapped: false, fog: false })), box = new T.Mesh(new T.BoxGeometry(W + .36, H + BAR + .36, .22), new T.MeshLambertMaterial({ color: 0x0e0f13 })), rim = new T.Mesh(new T.BoxGeometry(W + .5, .07, .26), new T.MeshBasicMaterial({ color: 0xff5a2a, toneMapped: false }));
+  for (const m of [pic, bar]) m.rotation.y = PI; pic.position.set(AT.x, AT.y + BAR / 2, AT.z - .125); bar.position.set(AT.x, AT.y - H / 2, AT.z - .125); box.position.set(AT.x, AT.y, AT.z); rim.position.set(AT.x, AT.y + (H + BAR) / 2 + .20, AT.z); g.add(pic, bar, box, rim); sc.add(g);
+  const cam = new T.PerspectiveCamera(46, w / h, .3, 1400), p = new T.Vector3(0, 3, 24), t = new T.Vector3(0, 1, 40), wp = new T.Vector3(), wt = new T.Vector3(), d = new T.Vector3(), f = new T.Vector3(); let due = 0, shot = '', held = 0, bt = 0, key = '', clock = 0;
+
+  /* pick a shot. run: the day at the strip, L: who is in the lanes */
+  function direct(run, L, dt) {
+    const { SZ, FIN, GREEN } = Strip, live = L.filter(w => w && (w.c.st == 4 || w.c.st == 5)), line = L.filter(w => w && w.c.st > 0 && w.c.st < 4), lead = live.length ? max(...live.map(w => w.c.z)) : 0, last = live.length ? min(...live.map(w => w.c.z)) : 0; let s, fov = 46, k = 5; held += dt;
+    if (live.length && lead < FIN + 140) {
+      if (lead < SZ + 16) { s = 'launch'; wp.set(9.4, 2.3, SZ + 11); wt.set(0, 1.0, SZ - 1 + (lead - SZ) * .5); fov = 50; }
+      else if (lead < FIN - 95) { s = 'run'; const gap = min(30, lead - last); wp.set(live.length > 1 ? 1.2 : live[0].c.x * .3, 3.1 + gap * .06, lead + 15); wt.set(live.length > 1 ? 0 : live[0].c.x * .8, .8, lead - 3 - gap * .4); fov = 48; k = 14; }
+      else { s = 'finish'; wp.set(-6.6, 3.4, FIN + 26); wt.set(live.length > 1 ? 0 : live[0].c.x * .8, 1, lead); fov = clamp(120 / max(4, abs(FIN + 26 - lead) * .5 + 1.5), 14, 58); k = 12; }
+    } else if (line.length) { const n = floor(clock / 7) % 2; if (n || line.some(w => w.c.st == 3)) { s = 'tree'; wp.set(0, 3.1, SZ - 17); wt.set(0, 1.5, SZ + 8); fov = 44; } else { s = 'front'; const c = line[0].c; wp.set(c.x * .3, 1.5, SZ + 11); wt.set(line.length > 1 ? 0 : c.x, 1.0, c.z - 2); fov = 46; } }
+    else { let go = null; const all = [run.c && !run.c.st ? run.c : null, ...[...run.rem.values()].map(r => !r.s.st || r.s.st == 6 ? r.s : null)].filter(Boolean); for (const c of all) if (abs(c.v) > 2 || c.spin > .4) go = c; if (go) { s = 'roam'; const a = clock * .16; wp.set(go.x + sin(a) * 10, 3.4, go.z + cos(a) * 10); wt.set(go.x, .8, go.z); k = 3; } else { s = 'idle'; const a = clock * .09; wp.set(sin(a) * 9, 4.2, SZ - 24 + cos(a) * 5); wt.set(0, 1.2, SZ + 20); k = 2; fov = 52; } }
+    if (s != shot) { shot = s; held = 0; p.copy(wp); t.copy(wt); cam.fov = fov; } else { const e = 1 - exp(-dt * k); p.lerp(wp, s == 'run' ? 1 : e); t.lerp(wt, s == 'run' ? 1 : e); cam.fov += (fov - cam.fov) * (1 - exp(-dt * 4)); } cam.position.copy(p); cam.lookAt(t); cam.updateProjectionMatrix();
+  }
+  /* names, distance, time and speed, each on the side its car is on in the picture: they swap when the camera looks back up the track */
+  function write(run, L) {
+    const back = ['launch', 'run', 'front', 'finish'].includes(shot), row = L.map((w, l) => w ? [w.name, w.c.foul ? 'Red light' : w.c.et ? `${w.c.et.toFixed(3)} at ${w.c.mph.toFixed(0)}` : w.c.st == 4 ? `${Math.round(clamp((w.c.z - Strip.SZ) / Strip.QM, 0, 1) * 13.2) * 100} ft` : w.c.st == 3 ? 'Staged' : w.c.st > 4 ? 'Slowing down' : w.c.burn ? 'Burnout' : 'Pulling up', run.win == l && run.T.on ? 1 : 0] : null); if (back) row.reverse(); const k = JSON.stringify(row); if (k == key) return; key = k; x.fillStyle = '#101116'; x.fillRect(0, 0, 1024, 88); x.textBaseline = 'middle';
+    if (!row[0] && !row[1]) { x.textAlign = 'center'; x.fillStyle = '#ffc21f'; x.font = `40px ${BIG}`; x.fillText('Lanes are open', 512, 47); tx.needsUpdate = true; return; }
+    x.fillStyle = '#e02a1c'; x.beginPath(); x.arc(486, 45, 9, 0, 7); x.fill(); x.fillStyle = '#fff'; x.font = `700 24px ${TXT}`; x.textAlign = 'left'; x.fillText('Live', 502, 46);
+    row.forEach((r, l) => { const e = l ? 1004 : 20, s = l ? 'right' : 'left'; x.textAlign = s; if (!r) { x.fillStyle = 'rgba(255,255,255,.45)'; x.font = `600 28px ${TXT}`; x.fillText('Open lane', e, 46); return; } if (r[2]) { x.fillStyle = '#ffd21f'; x.fillRect(l ? 560 : 0, 0, 464, 88); } x.fillStyle = r[2] ? '#1c1408' : '#fff'; x.font = `36px ${BIG}`; x.fillText(r[0], e, 28, 430); x.fillStyle = r[2] ? '#4a3a10' : '#ffc21f'; x.font = `700 32px ${TXT}`; x.fillText(r[1] + (r[2] ? ', wins' : ''), e, 64, 430); }); tx.needsUpdate = true;
+  }
+  return { AT, get shot() { return shot; }, rt, cam,
+    /* run: Strip.Run, eye: the camera you look through, on: you are out here */
+    tick(R, run, eye, dt, on) {
+      clock += dt; if ((bt -= dt) <= 0) { bt = .1; write(run, [run.who(0), run.who(1)]); } due -= dt; if (!on || run.c && run.c.st > 2 && run.c.st < 6) return; d.set(AT.x, AT.y, AT.z).sub(eye.position); const far = d.length(); if (far > 95 || eye.position.z > AT.z - .5) return; eye.getWorldDirection(f); if (f.dot(d) / far < .25) return; if (due > 0) return; const late = min(.25, every - due); due = far > 45 ? every * 2 : every;
+      direct(run, [run.who(0), run.who(1)], late); const was = R.getRenderTarget(), au = R.shadowMap.autoUpdate; pic.visible = false; R.shadowMap.autoUpdate = false; R.setRenderTarget(rt); R.render(sc, cam); R.setRenderTarget(was); R.shadowMap.autoUpdate = au; pic.visible = true;
+    },
+    drop() { rt.dispose(); sc.remove(g); g.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } }); tx.dispose(); } };
+}
+root.StripTV = { build, AT };
+})(this);

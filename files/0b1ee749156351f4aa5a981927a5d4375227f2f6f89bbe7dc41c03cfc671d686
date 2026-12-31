@@ -1,0 +1,50 @@
+/* Side bets at the drag strip, all in game cash and only against the other people there.
+   Everybody who has money on a race sends out what they put up and on which lane. Each side only risks what the other side covers, so every bet is even money
+   and whatever nobody covers comes straight back. The money leaves your pocket when the lights start and is paid once the result cannot change. */
+(function (root) {
+'use strict';
+const { min, max, round } = Math, AMTS = [50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000], TOP = 25000, money = n => '$' + round(n).toLocaleString('en-US');
+/* the split. L: [{l, n}], w: winning lane or -1. gives back what each one gets in the hand and what they had riding */
+function split(L, w) { const S = [0, 0]; for (const b of L) S[b.l] += b.n; return L.map(b => { const o = S[1 - b.l], risk = S[b.l] ? round(b.n * min(1, o / S[b.l])) : 0; return { risk, get: w < 0 ? b.n : b.n - risk + (w == b.l ? risk * 2 : 0) }; }); }
+class Bets {
+  /* X: { all() everyone else, cash(), earn(n), say, tip, shut() closes the bet menu } */
+  constructor(run, X) { this.run = run; this.X = X; this.bet = null; this.R = null; this.id = run.T.id; this.book = new Map(); this.told = new Map(); this.pick = 0; this.amt = 0; this.sig = ''; this.names = ['', '']; }
+  /* the lane you are racing in, or -1 on foot */
+  get mine() { const c = this.run.c; return c && c.st > 0 && c.st < 4 ? this.run.lane : -1; }
+  get open() { const W = this.W; return !!(W && W[0] && W[1] && this.near.length && !this.R && !(this.bet && this.bet.on) && W.every(w => w.c.st > 0 && w.c.st < 4) && !(this.run.T.on && this.run.T.t < 1.6) && (this.run.c == null || !this.run.c.st || this.mine >= 0)); }
+  get near() { return this.X.all().filter(o => o.d.m && o.d.m[0] >= 8 && o.d.m[0] != 10); }
+  place(l, n) { if (!this.open) return 0; if (this.mine >= 0) l = this.mine; n = min(round(n), this.X.cash(), TOP); if (!(n > 0)) return 0; this.bet = { id: this.run.T.id + 1, l, n, on: 0, who: this.names.join('|') }; return n; }
+  off() { if (this.bet && !this.bet.on) this.bet = null; }
+  packet() { const b = this.bet; return b ? [b.id, b.l, b.n, b.on ? 1 : 0] : null; }
+  /* everyone's money on this race: [{name, l, n, me}] */
+  list(id = this.R ? this.R.id : this.run.T.id + 1) { const L = []; if (this.bet && this.bet.id == id) L.push({ name: 'You', l: this.bet.l, n: this.bet.n, on: this.bet.on, me: 1 }); for (const b of this.book.values()) if (b.id == id) L.push(b); return L; }
+  tick(W, dt) {
+    this.W = W; const T = this.run.T, X = this.X, all = X.all(), live = new Set(); this.names = W.map((w, l) => w ? w.name : this.R ? this.names[l] : '');
+    for (const o of all) { live.add(o.id); const w = o.d.w, old = this.book.get(o.id); if (old && old.on && w && w[0] == old.id) continue; if (w && w[2] > 0) { if (!old || old.id != w[0] || old.n != w[2] || old.l != w[1]) { this.book.set(o.id, { name: o.d.name, id: w[0], l: w[1], n: w[2], on: w[3] }); if (!this.R && w[0] == T.id + 1 && this.open) { X.tip(`${o.d.name} bet ${money(w[2])} on ${this.mine == w[1] ? 'you' : this.names[w[1]]}`, 5); Sound.tick(1); } } else old.on = w[3]; } else if (old && !(this.R && old.on && old.id == this.R.id)) this.book.delete(o.id); }
+    for (const [k, b] of this.book) if (!live.has(k) && !(this.R && b.on && b.id == this.R.id)) this.book.delete(k);
+    const b = this.bet; if (b && !b.on && T.id < b.id && (!W[0] || !W[1] || b.who != this.names.join('|') || W.some(w => w.c.st < 1 || w.c.st > 3 && !(T.on && T.t < 1.6)))) { this.gone = (this.gone || 0) + dt; if (this.gone > .8) { this.bet = null; X.tip(`That race is off. Your ${money(b.n)} was never touched`, 4); } } else this.gone = 0;
+    if (T.id != this.id) {
+      this.id = T.id; if (b && !b.on) { if (b.id == T.id) { b.n = min(b.n, X.cash()); if (b.n > 0) { b.on = 1; X.earn(-b.n); } else this.bet = null; } else this.bet = null; }
+      if (T.on && W[0] && W[1]) { this.R = { id: T.id, t: 0, end: 0, a: W.map(w => this.snap(w)) }; X.shut(); }
+    }
+    const R = this.R; if (R) {
+      R.t += dt; for (const l of [0, 1]) { const w = W[l], a = R.a[l]; if (w && w.name == a.name && w.c.st >= 3 && !a.gone) R.a[l] = this.snap(w); else if (!a.fin && (a.lost = (a.lost || 0) + dt) > 1.2) a.gone = 1; }
+      const ok = a => a.fin || a.bad || a.gone || a.boom; if (R.a.every(ok) || R.t > 26) R.end += dt; else R.end = 0;
+      if (R.end > 1.0) this.settle(this.winner(R.a));
+    }
+    if (this.bet && this.bet.done && (this.bet.done += dt) > 4) this.bet = null;
+  }
+  snap(w) { const c = w.c; return { name: w.name, rt: c.rt == null ? 9 : c.rt, et: c.et || 0, fin: c.et > 0 ? 1 : 0, bad: c.foul || c.dq ? 1 : 0, boom: c.boom ? 1 : 0 }; }
+  winner([a, b]) { if (a.bad != b.bad) return a.bad ? 1 : 0; if (a.bad) return -1; if (a.fin && b.fin) return a.rt + a.et <= b.rt + b.et ? 0 : 1; return a.fin ? 0 : b.fin ? 1 : a.gone != b.gone ? a.gone ? 1 : 0 : -1; }
+  settle(w) {
+    const L = this.list(this.R.id).filter(b => b.on), i = L.findIndex(b => b.me), b = this.bet; this.last = { w, names: this.R.a.map(a => a.name) }; this.R = null; for (const [k, q] of this.book) if (q.id <= this.id) this.book.delete(k); if (i < 0) return;
+    const r = split(L, w)[i], X = this.X; b.done = .001; if (r.get > 0) X.earn(r.get); const who = L.filter(q => q.l != b.l).map(q => q.name).join(' and ');
+    if (!r.risk) X.tip(w < 0 ? `No winner. Your ${money(b.n)} is back` : `Nobody took your bet. Your ${money(b.n)} is back`, 6);
+    else if (w < 0) X.tip(`No winner. Everybody gets their money back`, 6); else if (w == b.l) { X.tip(`You won ${money(r.risk)} from ${who}${b.n > r.risk ? `. The other ${money(b.n - r.risk)} is back too` : ''}`, 8); [988, 1319, 1568, 2093].forEach((f, k) => Sound.tone(f, .16, .06, 'square', .5 + k * .08)); Input.rumble(.5, .5, 240); }
+    else { X.tip(`You lost ${money(r.risk)} to ${who}${b.n > r.risk ? `. ${money(b.n - r.risk)} was not covered and is back` : ''}`, 8); Sound.tone(220, .3, .06, 'triangle', .5, 110); }
+  }
+  /* the board beside the track: nothing to show unless somebody has money down or could put it down */
+  view() { if (!this.near.length && !this.R || !this.open && !this.R) return null; const L = this.list(), t = l => L.filter(b => b.l == l).reduce((a, b) => a + b.n, 0); return { names: this.names.map((n, l) => l == this.mine || this.run.c && this.R && l == this.run.lane ? 'You' : n), tot: [t(0), t(1)], me: this.bet && !this.bet.done ? this.bet : null, live: !!this.R, list: L }; }
+}
+root.Bets = { Bets, split, AMTS, money };
+})(this);

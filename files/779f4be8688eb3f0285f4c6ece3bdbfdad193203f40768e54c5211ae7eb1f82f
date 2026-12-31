@@ -1,0 +1,157 @@
+/* Online play for the desktop app. The game asks for window.claude.use('room'); here that is answered by this file.
+   Players find each other through free public message servers (everything sent there is encrypted), then connect straight
+   to each other. When two computers cannot reach each other directly, a third player passes the messages along,
+   and if there is no third player the message servers carry them, more slowly. */
+(function (root) {
+'use strict';
+const NET = 'rcr1', SECRET = 'red-clay-racing/net/1', O = root.LINK || {};
+const SERVERS = O.servers || ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://test.mosquitto.org:8081/mqtt'];
+const ICE = O.ice || [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+const enc = new TextEncoder(), dec = new TextDecoder(), now = () => performance.now(), nap = ms => new Promise(r => setTimeout(r, ms));
+const hexOf = b => [...b].map(v => v.toString(16).padStart(2, '0')).join(''), rnd = n => hexOf(crypto.getRandomValues(new Uint8Array(n)));
+const ID = rnd(8);
+
+/* ---------- a tiny MQTT client: connect, subscribe, publish, ping ---------- */
+function mqtt(url, will, on) {
+  let ws = null, up = false, buf = new Uint8Array(0), beat = 0, wait = 1500, dead = false, last = 0; const subs = new Set();
+  const s2 = s => { const b = typeof s == 'string' ? enc.encode(s) : s; return [b.length >> 8, b.length & 255, ...b]; };
+  const packet = (h, body) => { let n = body.length; const l = []; do { let d = n % 128; n = n / 128 | 0; if (n) d |= 128; l.push(d); } while (n); const o = new Uint8Array(1 + l.length + body.length); o[0] = h; o.set(l, 1); o.set(body, 1 + l.length); return o; };
+  const out = p => { if (ws && ws.readyState == 1) ws.send(p); };
+  const sub = t => out(packet(0x82, [0, 1, ...s2(t), 0]));
+  function open() {
+    if (dead) return; buf = new Uint8Array(0); let w; try { w = ws = new WebSocket(url, 'mqtt'); } catch (e) { return again(); } w.binaryType = 'arraybuffer';
+    const slow = setTimeout(() => { if (!up) w.close(); }, 9000);
+    w.onopen = () => out(packet(0x10, [...s2('MQTT'), 4, will ? 0x06 : 0x02, 0, 40, ...s2('rcr' + rnd(8)), ...(will ? [...s2(will[0]), ...s2(will[1])] : [])]));
+    w.onmessage = e => { last = now(); const a = new Uint8Array(e.data), b = new Uint8Array(buf.length + a.length); b.set(buf); b.set(a, buf.length); buf = b; read(); };
+    w.onclose = () => { clearTimeout(slow); if (ws != w) return; const was = up; up = false; clearInterval(beat); if (was) on.state(); again(); };
+  }
+  function again() { if (dead) return; setTimeout(open, wait * (.7 + Math.random() * .6)); wait = Math.min(30000, wait * 1.8); }
+  function read() {
+    for (;;) {
+      if (buf.length < 2) return; let n = 0, k = 1, m = 1, d; do { if (k >= buf.length) return; d = buf[k++]; n += (d & 127) * m; m *= 128; } while (d & 128 && k < 6);
+      if (n > 200000) { ws.close(); return; } if (buf.length < k + n) return; const h = buf[0], b = buf.subarray(k, k + n); buf = buf.slice(k + n);
+      if (h >> 4 == 2) { if (b[1]) { ws.close(); return; } up = true; wait = 1500; for (const t of subs) sub(t); clearInterval(beat); beat = setInterval(() => { if (now() - last > 65000) ws.close(); else out(new Uint8Array([0xC0, 0])); }, 25000); on.state(); }
+      else if (h >> 4 == 3) { const l = b[0] << 8 | b[1]; on.msg(dec.decode(b.subarray(2, 2 + l)), b.slice(2 + l + (h & 6 ? 2 : 0))); }
+    }
+  }
+  open();
+  return { get up() { return up; }, sub(t) { subs.add(t); if (up) sub(t); }, unsub(t) { subs.delete(t); if (up) out(packet(0xA2, [0, 2, ...s2(t)])); }, pub(t, p) { if (!up) return; const a = s2(t), o = new Uint8Array(a.length + p.length); o.set(a); o.set(p, a.length); out(packet(0x30, o)); }, stop() { dead = true; clearInterval(beat); if (ws) { out(new Uint8Array([0xE0, 0])); ws.close(); } } };
+}
+
+/* ---------- the wire: sealed messages over every server at once ---------- */
+let key = null, base = '', lines = [], heard = new Map(), taps = new Map(), stateFns = new Set();
+async function setup() {
+  if (key) return; const h = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(SECRET + (O.group || '')))); base = NET + '/' + hexOf(h.slice(0, 9));
+  key = await crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', enc.encode('key/' + SECRET + (O.group || ''))), 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+async function seal(o) { const iv = crypto.getRandomValues(new Uint8Array(12)), c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(o)))), b = new Uint8Array(12 + c.length); b.set(iv); b.set(c, 12); return b; }
+async function onMsg(topic, b) {
+  const f = taps.get(topic); if (!f || b.length < 30) return; const id = hexOf(b.subarray(0, 12)); if (heard.has(id)) return; const t = now(); heard.set(id, t); if (heard.size > 4000) for (const [k, v] of heard) { if (heard.size < 2000 && t - v < 60000) break; heard.delete(k); }
+  let o; try { o = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12) }, key, b.subarray(12)))); } catch (e) { return; } if (o && typeof o == 'object' && typeof o.i == 'string' && /^[0-9a-f]{16}$/.test(o.i) && o.i != ID) f(o);
+}
+const tell = async (topic, o) => { const b = await seal({ ...o, i: ID }); for (const l of lines) l.pub(topic, b); };
+const listen = (topic, f) => { taps.set(topic, f); for (const l of lines) l.sub(topic); }, deaf = topic => { taps.delete(topic); for (const l of lines) l.unsub(topic); };
+const online = () => lines.some(l => l.up);
+
+/* ---------- a room: everybody in it and what each of them is saying ---------- */
+const good = o => o && typeof o == 'object' && !Array.isArray(o), rooms = new Map();
+class Room {
+  constructor(name, direct) {
+    this.name = name; this.direct = direct; this.topic = base + '/r/' + name; this.mine = {}; this.seq = new Map(); this.n = 0; this.peersBy = new Map(); this.fns = []; this.open = true; this.born = now(); this.fast = new Map(); this.due = 0; this.out = {};
+    listen(this.topic, m => this.word(m)); this.hello(1); this.timer = setInterval(() => this.tick(), 500); this.beat = 0;
+  }
+  hello(ask) { this.beat = now(); return tell(this.topic, { k: 'hi', a: ask ? 1 : 0, ...(this.direct ? null : { n: this.n, p: this.mine }) }); }
+  word(m) {
+    if (!this.open) return; if (m.k == 'by') { this.gone(m.i); return; } if (m.k != 'hi') return; let p = this.peersBy.get(m.i); const fresh = !p; if (!p) { if (this.peersBy.size > 60) return; p = this.meet(m.i); } p.seen = now();
+    if (!this.direct) { if (good(m.p) && m.n >= p.n) { p.n = m.n; p.presence = m.p; p.ready = true; this.changed(); } }
+    if (m.a || fresh) setTimeout(() => this.open && this.hello(0), 60 + Math.random() * 240);
+  }
+  meet(id) { const p = { id, presence: {}, n: 0, keys: {}, seen: now(), born: now(), ready: false }; this.peersBy.set(id, p); if (this.direct) wires.want(id, this); return p; }
+  gone(id) { const p = this.peersBy.get(id); if (!p) return; this.peersBy.delete(id); if (this.direct) wires.drop(id, this); if (p.ready) this.changed(); }
+  tick() {
+    const t = now(); if (t - this.beat > (this.direct ? 3500 : 4500)) this.hello(0);
+    for (const p of [...this.peersBy.values()]) { const w = this.direct && wires.by.get(p.id), live = w && w.live(); if (live && w.rooms.has(this.name)) p.seen = Math.max(p.seen, w.heard); if (t - p.seen > (this.direct ? 9000 : 15000)) this.gone(p.id); }
+  }
+  /* what I say: things that change many times a second go the quick way, and the last value of each always follows the sure way */
+  say(patch) {
+    const quick = {}, sure = {}; let q = 0, s = 0; const t = now();
+    for (const k in patch) { const v = patch[k] === undefined ? null : patch[k], had = this.fast.get(k); if (v === null) { if (!(k in this.mine)) continue; delete this.mine[k]; } else this.mine[k] = v; const often = Array.isArray(v) && had && t - had.t < 400; this.fast.set(k, { t, tail: often }); if (often) { quick[k] = v; q = 1; } else { sure[k] = v; s = 1; } }
+    if (!q && !s) return; this.n++; if (!this.direct) { this.changed(); clearTimeout(this.soon); this.soon = setTimeout(() => this.open && this.hello(0), 120); return; }
+    if (s) this.cast({ r: this.name, n: this.n, p: sure }, true); if (q) { this.cast({ r: this.name, n: this.n, p: quick }, false); clearTimeout(this.tailT); this.tailT = setTimeout(() => this.tail(), 260); } this.changed();
+  }
+  tail() { if (!this.open) return; const p = {}; let any = 0; for (const [k, f] of this.fast) if (f.tail && k in this.mine) { f.tail = false; p[k] = this.mine[k]; any = 1; } if (any) this.cast({ r: this.name, n: this.n, p }, true); }
+  cast(m, sure) { for (const p of this.peersBy.values()) wires.send(p.id, m, sure); }
+  full(id) { wires.send(id, { r: this.name, n: this.n, p: this.mine, all: 1 }, true); }
+  /* what another player says */
+  take(id, m) {
+    if (!good(m.p) || typeof m.n != 'number') return; let p = this.peersBy.get(id); if (!p) p = this.meet(id); p.seen = now(); const o = m.all ? {} : { ...p.presence };
+    if (m.all) for (const k in p.presence) if ((p.keys[k] || 0) > m.n) o[k] = p.presence[k];
+    for (const k in m.p) { if ((p.keys[k] || 0) > m.n) continue; p.keys[k] = m.n; if (m.p[k] === null) delete o[k]; else o[k] = m.p[k]; } p.presence = o; if (m.all) p.ready = true; if (p.ready) this.changed();
+  }
+  changed() { if (this.told) return; const wait = Math.max(0, 8 - (now() - this.due)); this.told = 1; const go = () => { this.told = 0; this.due = now(); if (!this.open) return; const c = { peers: this.list() }; for (const f of [...this.fns]) try { f(c); } catch (e) { console.error(e); } }; wait > 1 ? setTimeout(go, wait) : queueMicrotask(go); }
+  list() { return [{ peer: ID, isMe: true, sameTab: true, presence: { ...this.mine } }, ...[...this.peersBy.values()].filter(p => p.ready).map(p => ({ peer: p.id, isMe: false, sameTab: false, presence: p.presence }))]; }
+  /* joined once everybody who answered has told us what they are saying */
+  async settled() { await nap(1100); const end = this.born + 9000; while (this.open && now() < end && [...this.peersBy.values()].some(p => !p.ready && now() - p.born < 7500)) await nap(60); }
+  close() { if (!this.open) return; this.open = false; clearInterval(this.timer); clearTimeout(this.tailT); clearTimeout(this.soon); tell(this.topic, { k: 'by' }); deaf(this.topic); if (this.direct) for (const id of this.peersBy.keys()) wires.drop(id, this); this.peersBy.clear(); rooms.delete(this.name); }
+  get api() { return { onPeers: f => { this.fns.push(f); return () => { this.fns = this.fns.filter(g => g != f); }; }, peers: () => this.list(), presence: p => { this.say(p); return Promise.resolve(); }, leave: () => { this.close(); return Promise.resolve(); } }; }
+}
+
+/* ---------- straight lines between players: one per pair, whatever rooms they share ---------- */
+class Wire {
+  constructor(id) { this.id = id; this.rooms = new Set(); this.pc = null; this.a = this.b = null; this.heard = 0; this.links = new Set(); this.tries = 0; this.at = 0; this.slow = new Map(); this.slowT = 0; this.sess = ''; this.ice = []; this.born = now(); this.dial(); this.timer = setInterval(() => this.tick(), 1000); }
+  get first() { return ID < this.id; }
+  live() { return !!this.a && this.a.readyState == 'open' && now() - this.heard < 7000; }
+  sig(o) { tell(base + '/p/' + this.id, { k: 'sg', ...o }); }
+  fresh(sess) { this.shut(); this.sess = sess; this.at = now(); this.ice = []; this.set = false; const pc = this.pc = new RTCPeerConnection({ iceServers: ICE }); let bag = [], T = 0; pc.onicecandidate = e => { if (this.pc != pc || !e.candidate) return; bag.push(e.candidate.toJSON()); if (!T) T = setTimeout(() => { T = 0; this.sig({ s: sess, c: bag }); bag = []; }, 90); }; return pc; }
+  wire(a, b) { this.a = a; this.b = b; for (const c of [a, b]) { c.binaryType = 'arraybuffer'; c.onmessage = e => { this.heard = now(); let m; try { m = JSON.parse(e.data); } catch (x) { return; } if (good(m)) wires.got(this.id, m, this); }; } const up = () => { this.heard = now(); this.tries = 0; this.slow.clear(); wires.up(this); }; if (a.readyState == 'open') up(); else a.onopen = up; }
+  async dial() {
+    if (!this.first) { this.at = now(); this.sig({ q: 1 }); return; } this.tries++; const s = rnd(5), pc = this.fresh(s); this.wire(pc.createDataChannel('a', { negotiated: true, id: 1 }), pc.createDataChannel('b', { negotiated: true, id: 2, ordered: false, maxRetransmits: 0 }));
+    try { await pc.setLocalDescription(await pc.createOffer()); if (this.pc == pc) this.sig({ s, d: { type: 'offer', sdp: pc.localDescription.sdp } }); } catch (e) {}
+  }
+  async hear(m) {
+    if (m.q && this.first) { if (!this.live() && now() - this.at > 2500) this.dial(); return; } if (typeof m.s != 'string') return;
+    try {
+      if (good(m.d) && m.d.type == 'offer' && !this.first) { const pc = this.fresh(m.s); this.wire(pc.createDataChannel('a', { negotiated: true, id: 1 }), pc.createDataChannel('b', { negotiated: true, id: 2, ordered: false, maxRetransmits: 0 })); const early = this.early && this.early.s == m.s ? this.early.c : []; await pc.setRemoteDescription({ type: 'offer', sdp: String(m.d.sdp) }); this.set = true; for (const c of early) pc.addIceCandidate(c).catch(() => {}); for (const c of this.ice.splice(0)) pc.addIceCandidate(c).catch(() => {}); await pc.setLocalDescription(await pc.createAnswer()); if (this.pc == pc) this.sig({ s: m.s, d: { type: 'answer', sdp: pc.localDescription.sdp } }); return; }
+      if (m.s != this.sess) { if (Array.isArray(m.c)) { if (!this.early || this.early.s != m.s) this.early = { s: m.s, c: [] }; this.early.c.push(...m.c.slice(0, 30)); } return; }
+      const pc = this.pc; if (good(m.d) && m.d.type == 'answer' && this.first && pc.signalingState == 'have-local-offer') { await pc.setRemoteDescription({ type: 'answer', sdp: String(m.d.sdp) }); this.set = true; for (const c of this.ice.splice(0)) pc.addIceCandidate(c).catch(() => {}); }
+      if (Array.isArray(m.c)) for (const c of m.c.slice(0, 30)) this.set ? pc.addIceCandidate(c).catch(() => {}) : this.ice.push(c);
+    } catch (e) {}
+  }
+  tick() {
+    const t = now(); if (this.a && this.a.readyState == 'open') this.raw({ g: [...wires.by.values()].filter(w => w != this && w.live()).map(w => w.id).slice(0, 24) }, true);
+    if (!this.live() && t - this.at > Math.min(30000, 7000 + this.tries * 3000)) this.dial(); if (this.slow.size && t - this.slowT > 200) this.flush();
+  }
+  raw(m, sure) { const c = sure ? this.a : this.b && this.b.readyState == 'open' ? this.b : this.a; if (!c || c.readyState != 'open') return false; if (!sure && c.bufferedAmount > 60000) return true; try { c.send(typeof m == 'string' ? m : JSON.stringify(m)); return true; } catch (e) { return false; } }
+  /* no straight line: keep the newest of everything and hand it over a few times a second */
+  later(m) { const o = this.slow.get(m.r) || { r: m.r, n: 0, p: {} }; if (m.all) o.all = 1; o.n = Math.max(o.n, m.n); Object.assign(o.p, m.p); this.slow.set(m.r, o); const w = 220 - (now() - this.slowT); if (w <= 0) this.flush(); else if (!this.slowW) this.slowW = setTimeout(() => { this.slowW = 0; this.flush(); }, w); }
+  flush() { this.slowT = now(); const l = [...this.slow.values()]; this.slow.clear(); if (l.length) tell(base + '/p/' + this.id, { k: 'sl', l }); }
+  shut() { if (this.pc) { const p = this.pc; this.pc = null; try { p.close(); } catch (e) {} } this.a = this.b = null; }
+  end() { clearInterval(this.timer); clearTimeout(this.slowW); this.shut(); }
+}
+const wires = {
+  by: new Map(),
+  want(id, room) { let w = this.by.get(id); if (!w) this.by.set(id, w = new Wire(id)); w.rooms.add(room.name); if (w.live()) room.full(id); else setTimeout(() => { if (room.open && w.rooms.has(room.name) && !w.live()) room.full(id); }, 3500); },
+  drop(id, room) { const w = this.by.get(id); if (!w) return; w.rooms.delete(room.name); if (!w.rooms.size) setTimeout(() => { if (!w.rooms.size && this.by.get(id) == w) { this.by.delete(id); w.end(); } }, 1500); },
+  up(w) { for (const n of w.rooms) { const r = rooms.get(n); r && r.full(w.id); } note(); },
+  send(id, m, sure) { const w = this.by.get(id); if (!w) return; if (w.live() && w.raw(m, sure)) return; for (const v of this.by.values()) if (v != w && v.live() && v.links.has(id)) { v.raw({ f: id, m }, sure); return; } if (now() - w.born > 3000) w.later(m); },
+  got(id, m, w) {
+    if (Array.isArray(m.g)) { w.links = new Set(m.g.filter(x => typeof x == 'string').slice(0, 24)); return; }
+    if (typeof m.f == 'string' && good(m.m)) { const v = this.by.get(m.f); if (v && v.live()) v.raw({ o: id, m: m.m }, true); return; }
+    if (typeof m.o == 'string' && good(m.m)) return this.put(m.o, m.m); this.put(id, m);
+  },
+  put(id, m) { const r = typeof m.r == 'string' && rooms.get(m.r); if (r && r.open && r.direct && id != ID) r.take(id, m); },
+};
+function direct(m) { if (m.k == 'sg') { let w = wires.by.get(m.i); if (!w) { if (!(good(m.d) || m.q || m.c)) return; if (![...rooms.values()].some(r => r.direct)) return; wires.by.set(m.i, w = new Wire(m.i)); setTimeout(() => { if (!w.rooms.size && wires.by.get(m.i) == w) { wires.by.delete(m.i); w.end(); } }, 9000); } w.hear(m); } else if (m.k == 'sl' && Array.isArray(m.l)) for (const x of m.l.slice(0, 4)) if (good(x)) wires.put(m.i, x); }
+
+/* ---------- what the game sees ---------- */
+let lobby = null, linkFn = null, linkWas = null;
+function note() { const on = online() || [...wires.by.values()].some(w => w.live()); if (on !== linkWas) { linkWas = on; linkFn && linkFn(on); } }
+async function connect() {
+  await setup(); if (!lines.length) { const bye = await seal({ k: 'by', i: ID }); for (const u of SERVERS) lines.push(mqtt(u, [base + '/r/lobby', bye], { state() { note(); if (online()) for (const r of rooms.values()) if (now() - r.beat > 1000) r.hello(1); }, msg: onMsg })); listen(base + '/p/' + ID, direct); setInterval(note, 1500); }
+  for (const end = now() + 9000; !online() && now() < end;) await nap(80); if (!online()) return null; if (!lobby) { lobby = new Room('lobby', false); rooms.set('lobby', lobby); await nap(500); }
+  return { ...lobby.api, onConnection(f) { linkFn = f; linkWas = null; note(); }, async join(name) { if (!online()) throw Object.assign(Error('offline'), { code: 'offline' }); const had = rooms.get(name); if (had) had.close(); const r = new Room(name, true); rooms.set(name, r); await r.settled(); return r.api; } };
+}
+addEventListener('pagehide', () => { for (const r of [...rooms.values()]) r.close(); });
+root.claude = { use: name => name == 'room' ? connect() : Promise.resolve(null) };
+root.Link = { ID, get stat() { return { servers: lines.map(l => l.up), rooms: [...rooms.values()].map(r => [r.name, r.peersBy.size]), wires: [...wires.by.values()].map(w => ({ id: w.id, live: w.live(), state: w.pc && w.pc.iceConnectionState, links: w.links.size })) }; }, wires };
+})(window);

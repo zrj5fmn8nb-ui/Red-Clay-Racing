@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Red Clay Racing</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Racing+Sans+One&family=New+Rocker&family=Alfa+Slab+One&family=Bangers&family=Black+Ops+One&family=Bungee&family=Faster+One&family=Graduate&family=Knewave&family=Lobster&family=Permanent+Marker&family=Russo+One&family=Sedgwick+Ave+Display&family=Sora:wght@700;800&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="view" aria-label="Race view"></canvas>
+<div id="hud" hidden>
+  <ol id="tower"></ol>
+  <div class="right">
+    <div class="box"><div id="posBox"><span id="pos">1</span><span id="posOf"></span></div><div id="lapNow"></div></div>
+    <div class="box times"><div><span>This lap</span><span id="tNow"></span></div><div><span>Last</span><span id="tLast"></span></div><div><span>Best</span><span id="tBest"></span></div></div>
+  </div>
+  <div id="mapBox" class="box"><canvas id="map" width="300" height="160"></canvas><div id="ground"></div></div>
+  <div id="dash"><canvas id="dashC" width="440" height="210" aria-label="Dash: revs, gear, speed and car health"></canvas></div>
+  <div id="msg" class="msg" aria-live="polite"></div>
+  <div id="tip"></div>
+</div>
+<div id="wipe"></div>
+<div id="touch" hidden><button id="tl" aria-label="Steer left">‹</button><button id="tr" aria-label="Steer right">›</button><button id="tg">Gas</button><button id="tb">Brake</button><button id="tp">Pause</button><button id="tc">View</button><button id="tx">Reset</button><button id="tu" aria-label="Shift up">▲</button><button id="td" aria-label="Shift down">▼</button></div>
+<main id="menu" hidden></main>
+<div id="toast" role="status" hidden></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<linearGradient id="lgG" x1="0" x2="1"><stop offset="0" stop-color="#c22a12"/><stop offset=".55" stop-color="#ff5a1f"/><stop offset="1" stop-color="#ffb52a"/></linearGradient>
+<symbol id="logo" viewBox="0 0 1136 294"><g class="lanes" fill="none" transform="translate(31 0) skewX(-12)"><path stroke="url(#lgG)" stroke-width="30" d="M430 20H170A126 126 0 0 0 170 272H776"/><path stroke="#ffc12a" stroke-width="8" d="M372 51H170A95 95 0 0 0 170 241H716"/></g>
+<g class="big" fill="#fff" fill-rule="evenodd"><path d="M175.3 73.9L175 74.1L174.8 74.9L147 205.9L191.7 206L201.2 162.1L210.9 162L211.1 162.1L211.2 162.3L214.8 204.3L215.1 206L260.1 205.9L252.6 156.7L258.3 153.8L260.9 151.9L262.8 150.3L264.8 148.3L266.4 146.3L268.9 142.1L270.2 139.5L272 134.7L274.2 126.7L276.6 116.1L277.7 108.9L278.2 104.5L278.4 98.9L278 93.7L277 89.5L275.9 86.9L275 85.1L273.5 83.1L271.8 81.3L269.3 79.4L267.1 78.2L263.9 76.8L261.3 76L257.9 75.2L253.9 74.6L247.7 74L240.7 73.9L175.3 73.9ZM213.3 105.2L221.3 105.2L227.1 105.5L229.1 105.8L230.5 106.4L231.4 107.1L232 108.1L232.2 108.9L232.3 110.3L232 113.5L230.6 120.7L229.4 125.1L228.4 127.7L227.5 129.1L226.2 130.5L224.7 131.4L223.5 131.8L220.7 132.2L207.7 132.2L207.6 132.1L213.2 105.3Z"/><path d="M311.9 73.9L311.6 74.1L283.7 205.9L380.1 206L380.4 205.5L387.1 174L335.2 173.9L339 155.5L339.3 155L382.1 155L388.8 124.3L388.7 123.6L346.1 123.6L345.9 123.5L346 122.9L349.4 106.3L349.7 106L401.5 105.9L408.4 74.1L408.3 73.9L311.9 73.9Z"/><path d="M436.9 73.9L436.6 74.1L436.4 74.7L408.6 205.9L463.7 206L474.7 205.8L481.9 205.4L488.3 204.7L493.5 204L496.3 203.4L502.5 201.6L504.9 200.6L508.1 199L511.7 196.6L514.9 193.7L516.3 192.1L518.2 189.7L520.8 185.3L522.8 180.9L525.2 174.3L526.8 168.9L529.2 159.3L531.6 148.7L533.6 138.9L536.8 120.5L538 111.1L538.4 102.9L538.3 100.3L538 96.7L537.4 93.5L536.6 90.9L535.7 88.9L534.8 87.1L533.4 85.1L530.9 82.6L528.7 81L525.5 79.3L520.7 77.4L517.7 76.6L514.9 76L509.9 75.2L504.5 74.6L494.9 74L485.5 73.9L436.9 73.9ZM474.7 106L484.1 106L487.5 106.5L488.9 106.8L490.5 107.7L491.3 108.5L492 109.5L492.4 110.7L492.6 112.5L492.6 115.9L492.4 118.1L491.4 124.1L488.4 138.9L484.6 156.1L483.2 161.5L481.5 166.1L480.6 168.1L479.4 169.9L478 171.3L477.1 172L474.3 173.2L469.7 173.8L460.5 174L460.3 173.9L460.4 172.9L474.6 106.1Z"/><path d="M655.2 72.5L643.7 73.2L635.3 74.4L631.1 75.4L627.3 76.7L624.9 77.6L621.3 79.4L619.1 80.8L616.1 83.2L613.2 86.1L610.8 89.1L609 91.9L607 95.5L605 99.7L603 104.7L600 113.7L597 124.3L593.2 139.7L590.8 150.7L589.2 160.3L588.7 165.1L588.1 172.9L588.1 178.9L588.4 182.7L589.4 187.1L590.9 190.9L591.9 192.7L593.2 194.7L596.3 198L598.3 199.5L602.1 201.8L606.7 203.7L611.7 205.2L619.5 206.6L628.5 207.4L636.3 207.6L649.5 207.2L657.3 206.6L663.1 206L670.5 205L673.1 204.5L673.5 204.3L680 174.1L679.3 174L669.9 174.9L661.1 175.4L648.5 175.4L644.7 175.1L641.7 174.7L639.5 174.2L637.3 173.2L635.6 171.7L634.6 169.9L634 167.7L633.9 165.3L634 162.7L634.6 158.5L637.3 144.9L640.4 129.9L643.1 119.5L644.2 115.9L645.6 112.5L646.7 110.7L647.8 109.1L648.9 108L650.3 107L651.7 106.2L653.1 105.7L655.9 105L659.9 104.6L668.9 104.4L675.7 104.6L693.5 106L693.8 105.3L699.9 76.1L696.7 75.2L692.3 74.5L683.9 73.4L677.1 72.8L670.1 72.4L655.3 72.5Z"/><path d="M726.1 73.9L725.8 74.5L698 205.9L786.7 206L787 205.5L794.1 172.3L750 172.1L770.9 74.1L770.7 73.9L726.1 73.9Z"/><path d="M869.5 73.9L869.3 74.1L866.4 79.9L804.7 205.9L849.3 206L849.6 205.7L858.3 186.2L896.3 186.2L896.4 186.3L896.5 188.3L897.1 206L940.1 206L940.2 205.9L940.2 204.7L931.7 73.9L869.5 73.9ZM892.7 110L894.4 110.1L895.5 155.3L895.3 155.5L872.3 155.5L872.2 155.1L892.6 110.1Z"/><path d="M963.9 73.9L963.6 74.1L986.2 163.3L977 205.9L1021.9 206L1031.2 163.3L1088.8 78.5L1091.7 74.1L1091.7 73.9L1046.3 73.9L1046.1 74L1017.6 122.7L1017.3 123L1016.3 123L1016 122.9L1015.8 122.1L1008.3 74L963.9 73.9Z"/></g>
+<g class="small" fill="#fff" fill-rule="evenodd"><path d="M774.2 235.5L763.6 284.9L780.3 285L780.5 284.5L783.9 268.7L784.1 268.5L787.5 268.5L787.7 268.7L787.8 269.1L789.1 284.9L805.9 285L806 284.9L806 284.3L803.3 266.7L803.3 266.5L806.3 264.8L808.2 262.9L809.4 260.9L810.8 257.3L812.2 251.5L812.8 247.1L812.8 243.1L812.3 241.3L811.6 239.7L810.9 238.7L809.9 237.8L808.5 237L805.7 236.1L803.3 235.7L798.7 235.4L774.3 235.4ZM788.5 247.2L793.3 247.3L794.5 247.5L794.9 247.6L795.4 248.1L795.6 248.7L795.6 249.7L794.8 253.9L794 255.9L792.9 256.9L790.7 257.4L786.4 257.3L788.4 247.3Z"/><path d="M837.1 235.5L812.9 284.9L829.5 285L829.8 284.7L832.9 277.7L847.1 277.6L847.2 277.7L847.5 284.9L863.5 285L863.6 284.9L863.6 282.9L860.5 235.6L860.3 235.4L837.3 235.4ZM845.9 249L846.5 249.1L846.9 265.9L846.7 266L838.3 266L838.3 265.7L845.8 249.1Z"/><path d="M898 235.1L894.3 235.5L890.9 236.2L888.1 237.5L885.9 239.1L884.2 240.9L882.6 243.5L881 247.1L880 250.1L878 257.5L876.2 265.7L875.6 269.9L875.5 272.5L875.6 275.9L875.9 277.5L876.4 279.1L877.2 280.5L877.9 281.3L878.5 282L879.9 283L881.5 283.8L883.1 284.4L885.7 285L888.3 285.3L893.9 285.6L902.1 285.2L906.7 284.5L907.5 284.3L909.9 273.1L898.7 273.6L895.9 273.3L894.5 273L893.7 272.5L892.9 271.3L892.6 269.7L892.8 267.7L893.9 262.3L896 252.7L897.1 249.9L897.8 248.7L898.5 248.1L899.7 247.4L901.7 247L905.7 246.9L908.9 247L914.9 247.5L915.1 247.1L917.4 236.3L915.7 235.8L908.9 235L903.9 234.9L898.1 235.1Z"/><path d="M929.1 235.5L918.7 284.3L918.6 284.9L918.7 285L935.3 284.9L945.8 236.1L945.7 235.4L929.1 235.5Z"/><path d="M959 235.5L948.4 284.9L964.1 284.9L968.8 262.7L969 262.1L969.3 261.9L969.5 262.1L969.8 262.9L975.9 284.9L991.7 285L1002.3 235.5L986.7 235.5L982.6 254.5L982.3 254.6L982 254.5L976.5 235.5L959.1 235.4Z"/><path d="M1031.3 235.1L1026.7 235.6L1024.1 236.2L1021.3 237.3L1018.5 239L1016.2 241.1L1014.3 243.9L1012.4 247.7L1011.2 251.3L1009.2 259.1L1007.8 266.7L1007.4 270.9L1007.6 274.9L1008 276.9L1008.6 278.5L1009.5 280.1L1010.5 281.3L1012.3 282.7L1013.9 283.6L1015.9 284.3L1019.7 285.2L1024.3 285.6L1027.1 285.6L1032.9 285.4L1039.7 284.8L1044.7 284.1L1045.1 284.1L1045.3 283.7L1051.3 255.3L1031.9 255.3L1029.6 265.9L1029.9 266L1034.3 266.1L1032.7 273.8L1029.5 273.8L1026.7 273.6L1025.5 273.1L1024.6 272.1L1024.2 270.7L1024.2 267.9L1025.2 262.1L1026.4 256.5L1027.4 252.7L1028.4 250.3L1029.7 248.6L1030.5 248.1L1031.9 247.5L1034.5 247L1040.1 246.9L1043.5 247L1052.7 247.8L1055.1 236.7L1053.1 236.2L1048.9 235.7L1042.3 235.1L1036.5 234.9L1031.5 235.1Z"/></g></symbol></defs></svg>
+<div id="load"><svg class="logo" viewBox="0 0 1136 294" role="img" aria-label="Red Clay Racing"><use href="#logo"/></svg><div id="loadText">Unloading the trailer</div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>window.LINK={group:'0d62d3f90a854ed8ac42fec165102eaf'}</script>
+<script src="link.js"></script>
+<script src="app.js"></script>
+<script>if(!window.THREE){document.getElementById('loadText').textContent='The first start needs the internet. Waiting for a connection';setInterval(()=>navigator.onLine&&location.reload(),6000)}</script>
+<script src="sim.js"></script>
+<script src="livery.js"></script>
+<script src="cars.js"></script>
+<script src="world.js"></script>
+<script src="io.js"></script>
+<script src="mouse.js"></script>
+<script src="music.js"></script>
+<script src="front.js"></script>
+<script src="water.js"></script>
+<script src="game.js"></script>
+<script src="net.js"></script>
+<script src="arcade.js"></script>
+<script src="fab.js"></script>
+<script src="rooms.js"></script>
+<script src="dragcars.js"></script>
+<script src="wear.js"></script>
+<script src="casino.js"></script>
+<script src="machines.js"></script>
+<script src="rcar.js"></script>
+<script src="dragshop.js"></script>
+<script src="speedway.js"></script>
+<script src="hall.js"></script>
+<script src="parts.js"></script>
+<script src="air.js"></script>
+<script src="basher.js"></script>
+<script src="drive.js"></script>
+<script src="scoot.js"></script>
+<script src="cart.js"></script>
+<script src="street.js"></script>
+<script src="lot.js"></script>
+<script src="bets.js"></script>
+<script src="tv.js"></script>
+<script src="strip.js"></script>
+<script src="shooters.js"></script>
+<script src="duo.js"></script>
+<script src="midway.js"></script>
+<script src="hangout.js"></script>
+<script src="shopstyles.js"></script>
+<script src="shop.js"></script>
+<script src="tour.js"></script>
+<script src="interview.js"></script>
+<script src="intro.js"></script>
+<script src="career.js"></script>
+<script src="ui.js"></script>
+<script src="dev.js"></script>
+</body>
+</html>

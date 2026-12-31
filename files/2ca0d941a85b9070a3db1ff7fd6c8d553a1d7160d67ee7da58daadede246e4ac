@@ -1,0 +1,21 @@
+/* The game's side of the Windows app: quitting, full screen, the Esc key and news about updates. window.App only exists inside the app. */
+(function (root) {
+'use strict';
+const web = root.chrome && root.chrome.webview; if (!root.App || !web) return; const App = root.App, post = t => web.postMessage(t); App.next = ''; App.news = '';
+App.quit = () => { root.dispatchEvent(new Event('pagehide')); setTimeout(() => post('quit'), 120); };
+App.restart = () => { root.dispatchEvent(new Event('pagehide')); setTimeout(() => post('restart'), 120); };
+App.flip = () => post('full:' + (App.full ? 0 : 1)); App.check = () => post('check');
+/* one press of Esc is one press for the game, however it arrives: from the window, from the browser, or only as the mouse being let go */
+let last = -1e9, ours = -1e9; const now = () => performance.now(), exit = document.exitPointerLock; document.exitPointerLock = function () { ours = now(); return exit.call(document); };
+const esc = () => { if (now() - last < 350) return; last = now(); const el = document.activeElement || document.body; for (const n of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(n, { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })); };
+root.addEventListener('keydown', e => { if (e.isTrusted && e.code == 'Escape') last = now(); if (e.isTrusted && !e.repeat && (e.code == 'F11' || e.altKey && e.code == 'Enter')) { e.preventDefault(); e.stopImmediatePropagation(); App.flip(); } }, true);
+document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement || now() - ours < 600) return; const was = root.UI && UI.cur; setTimeout(() => { if (!document.hasFocus()) return; if (root.UI && UI.cur != was && ['hang', 'pause'].includes(UI.cur)) { last = now(); return; } esc(); }, 40); });
+const tell = () => root.dispatchEvent(new Event('appnews'));
+web.addEventListener('message', e => {
+  const t = String(e.data); if (t.startsWith('full:')) { App.full = t[5] == '1'; root.document.dispatchEvent(new Event('fullscreenchange')); return; }
+  if (t == 'esc') return esc();
+  if (t.startsWith('update:')) { const [, k, v] = t.split(':'); if (k == 'ready') { App.next = v; App.news = ''; } else if (k == 'start') App.news = 'Getting version ' + v; else if (k == 'got') App.news = `Getting the update, ${v}%`; else if (k == 'failed') App.news = ''; else if (k == 'state') App.state = v; tell(); }
+});
+/* the app keeps a new version only once it has shown a menu or the intro */
+const T = setInterval(() => { if (root.UI && UI.cur || root.Intro && Intro.on) { clearInterval(T); post('ready'); } }, 500);
+})(window);

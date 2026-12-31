@@ -1,0 +1,61 @@
+/* Holding on to the mouse. In full screen it cannot slip off to another screen, and on foot in the Red Clay Casino it turns your head without a click.
+   While the browser holds it there is no pointer to see, so in the menus this file draws its own arrow and passes the clicks on. */
+(function (root) {
+'use strict';
+const { min, max, abs } = Math, doc = document, clamp = (v, a, b) => max(a, min(b, v)), full = () => !!(doc.fullscreenElement || doc.webkitFullscreenElement || root.App && root.App.full);
+let held = false, mine = 0, ever = false, no = 0, tried = 0, rest = 0, x = innerWidth / 2, y = innerHeight / 2, arrow = null, downAt = null, over = null, seen = 0, lit = null, btn = 0;
+const Mouse = {
+  get held() { return held; }, get free() { return no > 3 && !ever; },
+  walk: () => false, turn: null, use: null, lost: null,          // set by the Red Clay Casino: on foot right now?, turn the head, a click, the browser took the mouse back
+  want() { return Input.kind != 'touch' && performance.now() > rest && (Mouse.walk() || full()); },
+  pause(ms) { rest = performance.now() + ms; drop(); },
+};
+function grab() {
+  if (held || !doc.hasFocus() || !Mouse.want() || Mouse.free) return; const now = performance.now(); if (now - tried < 350) return; tried = now; const el = doc.documentElement, f = el.requestPointerLock; if (!f) { no = 9; return; }
+  try { const p = f.call(el); if (p && p.catch) p.catch(() => { if (!held) no++; }); } catch (e) { no++; }
+}
+function drop() { if (held) { mine = performance.now(); doc.exitPointerLock(); } }
+doc.addEventListener('pointerlockchange', () => {
+  const was = held; held = !!doc.pointerLockElement; if (held) { ever = true; no = 0; hovers(); } else if (was) { up(); hover(null); if (performance.now() - mine > 600) { rest = performance.now() + 1300; if (doc.hasFocus() && Mouse.walk() && Mouse.lost) Mouse.lost(); } } draw();
+});
+doc.addEventListener('pointerlockerror', () => { if (!held) no++; });
+/* ask when a click or a key allows it, let go when nothing needs it */
+const tick = () => { if (held && !Mouse.want()) drop(); else if (!held && Mouse.want()) { const a = navigator.userActivation; if (!a || a.isActive || ever) grab(); } draw(); };
+setInterval(tick, 200); for (const t of ['pointerup', 'keyup', 'fullscreenchange']) addEventListener(t, () => setTimeout(tick, 0), true);
+
+/* ---------- the arrow ---------- */
+function draw() {
+  const show = held && !Mouse.walk() && !(root.Game && Game.wet) && !((Input.driving || Input.kind == 'pad') && performance.now() - seen > 1800); if (!arrow) { if (!show) return; arrow = doc.createElement('div'); arrow.id = 'arrow'; arrow.innerHTML = '<svg viewBox="0 0 20 28" width="22" height="31"><path d="M2 1.5v20.2l4.9-4.5 3.3 7.8 3.6-1.5-3.3-7.7h6.7z" fill="#fff" stroke="#17100c" stroke-width="1.7" stroke-linejoin="round"/></svg>'; doc.body.append(arrow); }
+  arrow.hidden = !show; if (show) arrow.style.transform = `translate(${x - 2}px,${y - 1}px)`;
+}
+/* the browser's own :hover does not follow our arrow, so those rules get a twin with a class */
+let twins = 0; function hovers() { if (twins) return; twins = 1; const out = [], one = (r, w) => { if (r.cssRules && r.media) { for (const q of r.cssRules) one(q, r.media.mediaText); return; } if (r.selectorText && r.selectorText.includes(':hover')) { const t = r.cssText.replace(/:hover/g, '.hov'); out.push(w ? `@media ${w} { ${t} }` : t); } }; for (const s of doc.styleSheets) try { for (const r of s.cssRules) one(r); } catch (e) {} const e = doc.createElement('style'); e.textContent = out.join('\n'); doc.head.append(e); }
+function hover(el) { if (el == lit) return; const chain = e => { const a = []; for (; e && e != doc.documentElement; e = e.parentElement) a.push(e); return a; }, a = chain(lit), b = chain(el); a.forEach(e => b.includes(e) || e.classList.remove('hov')); b.forEach(e => e.classList.add('hov')); lit = el; }
+const at = () => doc.elementFromPoint(x, y) || doc.body, opts = (e, more) => ({ bubbles: true, cancelable: true, composed: true, view: root, clientX: x, clientY: y, screenX: x, screenY: y, button: 0, buttons: btn ? 1 : 0, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, ...more }), ptr = (t, el, e, more) => el.dispatchEvent(new PointerEvent(t, opts(e, { pointerId: 1, pointerType: 'mouse', isPrimary: true, ...more })));
+function slide(el, end) { const q = el.getBoundingClientRect(), a = +el.min || 0, b = +(el.max || 100), s = +el.step || 0; let v = a + (b - a) * clamp((x - q.left - 8) / max(1, q.width - 16), 0, 1); if (s) v = a + Math.round((v - a) / s) * s; if (+el.value != v) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); } if (end) el.dispatchEvent(new Event('change', { bubbles: true })); }
+const isBar = el => el && el.tagName == 'INPUT' && el.type == 'range';
+function up() { btn = 0; downAt = null; }
+
+function trusted(e) {
+  if (!e.isTrusted || e.pointerType == 'touch') return; const t = e.type; if (!held) { if (t == 'mousemove') { x = e.clientX; y = e.clientY; } return; }
+  e.stopImmediatePropagation(); if (t != 'mousemove' && t != 'pointermove' && t != 'pointerdown' && t != 'pointerup') e.preventDefault();
+  const walk = Mouse.walk(); if (t == 'mousemove') {
+    const dx = e.movementX, dy = e.movementY; if (abs(dx) > innerWidth * .6 || abs(dy) > innerHeight * .6) return; if (walk) { Mouse.turn && Mouse.turn(dx, dy); return; }
+    x = clamp(x + dx, 0, innerWidth - 2); y = clamp(y + dy, 0, innerHeight - 2); seen = performance.now(); draw(); if (isBar(downAt)) { slide(downAt); return; } const el = at(); hover(el); if (el != over) { const old = over; over = el; if (old) { ptr('pointerout', old, e); ptr('pointerleave', old, e, { bubbles: false }); } ptr('pointerover', el, e); ptr('pointerenter', el, e, { bubbles: false }); } ptr('pointermove', downAt || el, e); return;
+  }
+  if (t == 'mousedown') {
+    if (walk) { if (e.button == 0 && Mouse.use) Mouse.use(); return; } seen = performance.now(); const el = at(); btn = 1; downAt = el; ptr('pointerdown', el, e, { button: e.button }); el.dispatchEvent(new MouseEvent('mousedown', opts(e, { button: e.button }))); if (e.button) return; const f = el.closest('button,input,select,textarea,a,[tabindex]'); f ? f.focus({ preventScroll: true }) : doc.activeElement && doc.activeElement != doc.body && doc.activeElement.blur(); if (isBar(el)) slide(el); return;
+  }
+  if (t == 'mouseup') {
+    if (walk && !downAt) return; const el = at(), d = downAt; up(); ptr('pointerup', el, e, { button: e.button }); el.dispatchEvent(new MouseEvent('mouseup', opts(e, { button: e.button }))); if (e.button || !d) return; if (isBar(d)) { d.dispatchEvent(new Event('change', { bubbles: true })); return; }
+    let c = d; while (c && !c.contains(el)) c = c.parentElement; if (!c || c == doc.documentElement) return; if (c.tagName == 'INPUT' && c.type == 'color' || c.tagName == 'SELECT') { Mouse.pause(6e5); const back = () => { rest = 0; }; c.addEventListener('change', back, { once: true }); c.addEventListener('blur', back, { once: true }); } c.dispatchEvent(new MouseEvent('click', opts(e, { detail: 1 }))); return;
+  }
+  if (t == 'wheel') { if (walk) return; const el = at(), k = e.deltaMode == 1 ? 32 : e.deltaMode == 2 ? innerHeight : 1; el.dispatchEvent(new WheelEvent('wheel', opts(e, { deltaX: e.deltaX, deltaY: e.deltaY, deltaMode: e.deltaMode }))); for (let p = el; p && p != doc.documentElement; p = p.parentElement) if (p.scrollHeight > p.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(p).overflowY)) { p.scrollTop += e.deltaY * k; break; } }
+}
+for (const t of ['pointermove', 'mousemove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu', 'wheel', 'pointerover', 'mouseover', 'pointerout', 'mouseout']) root.addEventListener(t, trusted, { capture: true, passive: false });
+/* where the browser will not hand the mouse over: it still turns your head as it moves, and keeps turning at the edges of the picture */
+let ex = 0, ey = 0; root.addEventListener('pointermove', e => { if (held || !e.isTrusted || e.pointerType != 'mouse' || !Mouse.walk()) { ex = ey = 0; return; } const u = e.clientX / innerWidth * 2 - 1, v = e.clientY / innerHeight * 2 - 1, f = q => abs(q) > .82 ? (abs(q) - .82) / .18 * Math.sign(q) : 0; ex = f(u); ey = f(v); if (!e.buttons && Mouse.turn) Mouse.turn(e.movementX, e.movementY); });
+doc.documentElement.addEventListener('pointerleave', e => { if (e.pointerType == 'mouse') ex = clamp(ex * 1, -1, 1); }); root.addEventListener('blur', () => { ex = ey = 0; });
+Mouse.edge = dt => { if (!held && (ex || ey) && Mouse.walk() && Mouse.turn) Mouse.turn(ex * 900 * dt, ey * 380 * dt); };
+root.Mouse = Mouse;
+})(this);

@@ -1,0 +1,59 @@
+/* Walking around in your garage: the same room and car as the garage menu, on foot. Esc, B or the button in the corner always gets you out. */
+(function (root) {
+'use strict';
+const T = THREE, { sin, cos, PI, max, min, abs, hypot, exp, atan2 } = Math, clamp = (v, a, b) => max(a, min(b, v)), wrap = a => atan2(sin(a), cos(a)), V = (x, y, z) => new T.Vector3(x, y, z);
+const me = { x: 0, y: 0, z: 0, a: 0, vx: 0, vz: 0, vy: 0, v: 0 }, cp = V(0, 0, 0), cl = V(0, 0, 0), wp = V(0, 0, 0), wl = V(0, 0, 0);
+let S = null, C = null, yaw = 0, pitch = .24, spot = null, alt = null, seat = null, snap = 1, manual = 0, d = null, drag = null, first = 1, room = null;
+const el = (t, c, p) => { const e = document.createElement(t); if (c) e.className = c; if (p) p.append(e); return e; }, put = (e, t) => { if (e._t !== t) { e._t = t; e.textContent = t; } }, live = () => Tour.on && !Tour.held, act = f => { if (!f || !live()) return; Sound.start(); Sound.tick(1); f(); };
+function hud() {
+  if (d) return; const r = el('div', '', document.body); r.id = 'tour'; d = { r }; const go = (c, f) => { const b = el('button', c, r); b.type = 'button'; const k = el('kbd', '', b), t = el('span', '', b); b.addEventListener('click', e => { e.preventDefault(); b.blur(); act(f()); }); return { b, k, t }; };
+  d.go = go('hgo', () => spot && spot.go); d.alt = go('hgo alt', () => alt); d.out = go('tout', () => C.menu); d.tip = el('p', 'ttip', r); d.name = el('p', 'tname', r); d.pad = el('div', 'hpad', r); const nub = el('i', '', d.pad); let id = null;
+  const mv = e => { const q = d.pad.getBoundingClientRect(), R = q.width / 2, x = (e.clientX - q.left - R) / R, y = (e.clientY - q.top - R) / R, m = max(1, hypot(x, y)); Input.stick.x = x / m; Input.stick.y = -y / m; nub.style.transform = `translate(${x / m * R * .6}px,${y / m * R * .6}px)`; }, up = () => { id = null; Input.stick.x = Input.stick.y = 0; nub.style.transform = ''; };
+  d.pad.addEventListener('pointerdown', e => { e.preventDefault(); id = e.pointerId; try { d.pad.setPointerCapture(id); } catch (_) {} mv(e); }); d.pad.addEventListener('pointermove', e => { if (e.pointerId == id) mv(e); }); for (const u of ['pointerup', 'pointercancel']) d.pad.addEventListener(u, up); d.up = up;
+}
+/* what is in the way: the walls, the equipment, and the car whichever way it is turned */
+function push(o, R = .32) {
+  const [x0, x1, z0, z1] = room.bounds; o.x = clamp(o.x, x0 + R, x1 - R); o.z = clamp(o.z, z0 + R, z1 - R);
+  for (const [a, b, c, e] of room.solids) { const x = clamp(o.x, a, c), z = clamp(o.z, b, e), dx = o.x - x, dz = o.z - z, m = hypot(dx, dz); if (m >= R) continue; if (m > 1e-4) { o.x = x + dx / m * R; o.z = z + dz / m * R; } else { const s = [o.x - a, c - o.x, o.z - b, e - o.z], i = s.indexOf(min(...s)); if (i == 0) o.x = a - R; if (i == 1) o.x = c + R; if (i == 2) o.z = b - R; if (i == 3) o.z = e + R; } }
+  const k = S.k, a = S.a, hx = k.L * .5, hz = k.Wd * .5, lx = o.x * cos(a) - o.z * sin(a), lz = o.x * sin(a) + o.z * cos(a), px = clamp(lx, -hx, hx), pz = clamp(lz, -hz, hz), dx = lx - px, dz = lz - pz, m = hypot(dx, dz); o.car = m; if (m < R) { let nx = lx, nz = lz; if (m > 1e-4) { nx = px + dx / m * R; nz = pz + dz / m * R; } else if (hx - abs(lx) < hz - abs(lz)) nx = Math.sign(lx || 1) * (hx + R); else nz = Math.sign(lz || 1) * (hz + R); o.x = nx * cos(a) + nz * sin(a); o.z = -nx * sin(a) + nz * cos(a); }
+}
+const key = (k, g) => Input.kind == 'pad' ? Input.glyph(g) : k;
+function look() {
+  spot = null; alt = null; let bd = 1e9; if (seat) { spot = { t: 'Stand up', go: stand }; return; }
+  if (me.car < 1.05) { spot = { t: 'Paint your car', name: S.k.name, go: () => C.tab('paint') }; if (C.swap) alt = C.swap; bd = me.car + .35; }
+  for (const s of room.spots) { const q = hypot(s.x - me.x, s.z - me.z); if (q < s.r && q < bd) { bd = q; alt = null; spot = { t: s.t, name: s.name, go: s.seat ? () => sit(s.seat) : s.tab ? () => C.tab(s.tab) : s.home ? C.home || C.menu : null }; } }
+}
+const sit = p => { seat = p; me.vx = me.vz = me.v = 0; }, stand = () => { if (!seat) return; me.x = seat[0] + sin(seat[2]) * .8; me.z = seat[1] + cos(seat[2]) * .8; me.a = seat[2]; seat = null; push(me); };
+function twin(p) { if (!S.twin) return; const L = [], M = []; p.g.traverse(o => L.push(o)); S.twin.traverse(o => M.push(o)); L.forEach((o, i) => { M[i].position.copy(o.position); M[i].quaternion.copy(o.quaternion); M[i].visible = o.visible; }); }
+const Tour = {
+  on: false, held: false, me,
+  /* c: { tab(id), menu(), home(), swap() }. Starts next to the car, or wherever you last stood */
+  start(show, c, back) {
+    hud(); S = show; C = c; room = show.walk; room.front(true); Tour.on = true; Tour.held = false; seat = null; snap = 1; S.see = null; S.lamp && S.lamp(null, 9); if (!back || first) { Object.assign(me, { x: 1.6, z: 6.6, a: PI + .25 }); yaw = PI + .12; pitch = .22; first = 0; } me.vx = me.vz = me.vy = me.y = me.v = 0; S.tour = Tour; d.r.hidden = false; tipT = 9; push(me); d.up();
+  },
+  stop() { if (!Tour.on) return; Tour.on = Tour.held = false; drag = null; d.r.hidden = true; d.up(); if (S) { S.tour = null; if (room) room.front(false); S.cam = { p: cp.clone(), l: cl.clone(), f: 58 }; } S = room = null; spot = alt = seat = null; },
+  hold(v) { Tour.held = v; if (d) d.r.classList.toggle('dim', v); if (v && d) d.up(); },
+  key(a) { if (a == 'kind') return false; if (a == 'pause' || a == 'back') { act(C.menu); return true; } const pad = Input.kind == 'pad'; if (a == 'ok' || !pad && a == 'next') { if (spot && spot.go) act(spot.go); return true; } if (a == 'prev' || pad && a == 'next' || a == 'cam') { act(alt); return true; } return !['plugged', 'unplugged', 'mute', 'song'].includes(a); },
+  frame(dt, show, cam, R) {
+    const w = Tour.held ? { x: 0, y: 0, tx: 0, ty: 0 } : Input.walk(), k = 1 - exp(-dt * 11), top = w.run ? 5 : 2.7, f = [sin(yaw), cos(yaw)], m = hypot(w.x, w.y); if (!Tour.held && root.Mouse) Mouse.edge(dt);
+    if (seat) { me.x = seat[0]; me.z = seat[1]; me.a = seat[2]; me.y = seat[3]; if (m > .4) stand(); }
+    if (!seat) { const vx = (f[0] * w.y - f[1] * w.x) * top, vz = (f[1] * w.y + f[0] * w.x) * top, ox = me.x, oz = me.z; me.vx += (vx - me.vx) * k; me.vz += (vz - me.vz) * k; me.x += me.vx * dt; me.z += me.vz * dt; push(me); push(me); me.v = dt > 0 ? min(hypot(me.vx, me.vz), hypot(me.x - ox, me.z - oz) / dt * 1.15) : 0; if (m > .1) { me.a += wrap(atan2(vx, vz) - me.a) * (1 - exp(-dt * 12)); if (manual <= 0) yaw -= w.x * 1.1 * dt * (w.y < -.2 ? -.6 : 1); } me.vy -= 13 * dt; me.y += me.vy * dt; if (me.y < 0) me.y = me.vy = 0; if (!isFinite(me.x + me.z)) Object.assign(me, { x: 1.6, z: 6.6, vx: 0, vz: 0 }); }
+    yaw -= w.tx * 2.7 * dt; pitch = clamp(pitch + w.ty * 1.6 * dt, -.10, .95); if (w.tx || w.ty) manual = 1.2; manual -= dt; look();
+    const p = show.who; if (p) { p.g.position.set(me.x, me.y, me.z); p.g.rotation.y = me.a; p.pose(seat ? 'sit' : me.y > .02 ? 'jump' : me.v > .2 ? 'walk' : 'idle', dt, me.v); twin(p); }
+    const g = show.car.g; show.inn = 0; g.position.set(0, 0, 0); g.rotation.y = show.a; if (show.blob) { const o = show.blob; o.position.set(0, .012, 0); o.rotation.y = show.a; o.scale.set(show.k.L * 1.42, 1, show.k.Wd * 1.5); } if (show.turn) show.turn(g); if (show.tick) show.tick(dt); if (show.lamp) show.lamp(null, dt);
+    const D = 3.3, cy = cos(pitch), H = (seat ? 1.15 : me.y + 1.45), [x0, x1, z0, z1] = room.bounds; wl.set(me.x, H, me.z); wp.set(me.x - sin(yaw) * D * cy, H + .12 + sin(pitch) * D, me.z - cos(yaw) * D * cy); let q = 1; for (const [a, b, i, v] of [[x0 + .2, x1 - .2, me.x, wp.x], [z0 + .2, z1 - .25, me.z, wp.z]]) { if (v < a) q = min(q, (i - a) / (i - v)); if (v > b) q = min(q, (b - i) / (v - i)); } if (q < 1) { const y = wp.y; wp.lerpVectors(wl, wp, max(.2, q)); wp.y = max(wp.y, y - .3); } wp.y = clamp(wp.y, .35, room.top - .9);
+    const e = snap ? 1 : 1 - exp(-dt * 13); snap = 0; cp.lerp(wp, e); cl.lerp(wl, snap ? 1 : 1 - exp(-dt * 18)); if (e == 1) cl.copy(wl); if (p) p.g.visible = hypot(cp.x - me.x, cp.z - me.z) > .55;
+    cam.near = .1; cam.fov = innerWidth < innerHeight ? 74 : 58; cam.up.set(0, 1, 0); cam.position.copy(cp); cam.lookAt(cl); cam.clearViewOffset(); cam.updateProjectionMatrix(); R.render(show.scene, cam); draw(dt);
+  },
+};
+let tipT = 0; function draw(dt) {
+  const pad = Input.kind == 'pad', touch = Input.kind == 'touch', h = Tour.held; tipT -= dt; d.pad.hidden = !touch || h; const s = spot && !h; d.go.b.hidden = !(s && spot.go); if (s && spot.go) { put(d.go.t, spot.t); put(d.go.k, key('E', 'ok')); d.go.k.hidden = touch; } d.alt.b.hidden = !(alt && !h); put(d.alt.t, 'Swap car'); put(d.alt.k, key('Q', 'up')); d.alt.k.hidden = touch; d.r.classList.toggle('two', !d.go.b.hidden && !d.alt.b.hidden); d.name.hidden = !(s && spot.name); put(d.name, s && spot.name || '');
+  d.out.b.hidden = h; put(d.out.t, 'Leave the garage'); put(d.out.k, key('Esc', 'back')); d.out.k.hidden = touch; d.tip.hidden = h || tipT <= 0; put(d.tip, touch ? 'The stick walks, drag the picture to look around' : pad ? 'Left stick walks, right stick looks around' : 'WASD or arrows walk, Shift runs, the mouse looks around');
+}
+/* the mouse turns your head here the same way as in the casino */
+const W = Mouse.walk, U = Mouse.turn, X = Mouse.use, O = Mouse.lost, turn = (x, y) => { yaw -= x * .0027; pitch = clamp(pitch + y * .0021, -.10, .95); manual = 1e6; };
+Mouse.walk = () => live() ? Input.kind != 'touch' : W(); Mouse.turn = (x, y) => Tour.on ? live() && turn(x, y) : U && U(x, y); Mouse.use = () => { if (live()) { if (spot) act(spot.go); } else if (!Tour.on && X) X(); }; Mouse.lost = () => { if (live()) act(C.menu); else if (!Tour.on && O) O(); };
+addEventListener('keydown', e => { if (!live() || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return; if (e.code == 'Enter') { e.preventDefault(); act(spot && spot.go); } else if (e.code == 'Space') { e.preventDefault(); if (me.y < .01 && !seat) me.vy = 4.2; } else if (/^Arrow/.test(e.code)) e.preventDefault(); });
+addEventListener('pointerdown', e => { if (live() && e.target.id == 'view') { if (e.pointerType == 'mouse' && Mouse.free) act(spot && spot.go); else drag = { id: e.pointerId, x: e.clientX, y: e.clientY }; } }); addEventListener('pointermove', e => { if (!drag || e.pointerId != drag.id || !live() || Mouse.held) return; turn((e.clientX - drag.x) * 1.9, (e.clientY - drag.y) * 1.6); drag.x = e.clientX; drag.y = e.clientY; }); for (const u of ['pointerup', 'pointercancel']) addEventListener(u, () => { drag = null; });
+root.Tour = Tour;
+})(this);

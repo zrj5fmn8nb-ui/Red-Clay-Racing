@@ -1,0 +1,604 @@
+/* Sim: tracks, changing dirt surface, car physics, setups and upgrades, AI drivers, race rules.
+   No drawing in here, so it can be run and tested on its own.
+   Ground plane is x/y in metres, headings are counter-clockwise, +d is towards the outside wall. */
+(function (root) {
+'use strict';
+const { sin, cos, tan, atan2, atan, sqrt, abs, min, max, PI, hypot, floor } = Math;
+const clamp = (v, a, b) => max(a, min(b, v)), mix = (a, b, k) => a + (b - a) * k;
+const smooth = k => { k = clamp(k, 0, 1); return k * k * (3 - 2 * k); };
+const wrap = a => { while (a > PI) a -= 2 * PI; while (a < -PI) a += 2 * PI; return a; };
+const LIMIT = 1.035, GEARED = 1.06, g = 9.81, MILE = 1609.34, DEG = PI / 180;
+
+/* ---------- tracks ----------
+   LS straightaway, Ro the corner's radius out at the wall, HW half width, all in meters, measured off satellite photos of each speedway.
+   turn/str banking in degrees, [at the bottom, at the wall]: a real dirt track is a dish, nearly flat on the bottom and steepest up top. These come from
+   US Geological Survey laser scans of the ground at each speedway; what a track advertises is usually a good deal more. Bristol is the published figure for its clay, and est:1 (Tulsa, indoors) is an estimate.
+   k: how much of real size it is drawn at, the big ones pulled in a little so laps come quicker. mi is the advertised length. */
+const TRACKS = {
+  millbridge: { name: 'Millbridge',     place: 'Salisbury, North Carolina',  mi: 1 / 6,  LS: 39,  Ro: 29,   HW: 7,    k: .95, turn: [1.5, 8], str: [1, 4],     size: 'Sixth-mile',     clay: [0x764028, 0xbc7a52], set: 'trees',   note: 'The home bullring. Karts, micros and midgets, elbows out.' },
+  tulsa:      { name: 'Tulsa Expo',     place: 'Tulsa, Oklahoma',            mi: .2,     LS: 46,  Ro: 39.4, HW: 8,    k: .85, turn: [3, 10],  str: [1, 3], est: 1, size: 'Fifth-mile',  clay: [0x2c2019, 0x6e5949], set: 'indoor',  note: 'Under a roof in January. Midget country.' },
+  fairbury:   { name: 'Fairbury',       place: 'Fairbury, Illinois',         mi: .25,    LS: 75,  Ro: 49.5, HW: 10.5, k: .88, turn: [1, 14],  str: [.5, 2.5],  size: 'Quarter-mile',   clay: [0x211b19, 0x6a5a4d], set: 'town',    note: 'Black dirt, flat straights and a cushion right against the wall.' },
+  i55:        { name: 'I-55',           place: 'Pevely, Missouri',           mi: .34,    LS: 74,  Ro: 57,   HW: 9.5,  k: .95, turn: [7, 15],  str: [5, 6.5],   size: 'Third-mile',     clay: [0x302a24, 0x7d6d5b], set: 'trees',   note: 'Banked all the way round and hardly any straightaway.' },
+  cedar:      { name: 'Cedar Lake',     place: 'New Richmond, Wisconsin',    mi: .375,   LS: 95,  Ro: 63,   HW: 11,   k: .92, turn: [5, 14],  str: [2, 4.5],   size: 'Three-eighths',  clay: [0x46342a, 0x967a64], set: 'trees',   note: 'Late model favorite. Wide enough to race three across.' },
+  husets:     { name: "Huset's",        place: 'Brandon, South Dakota',      mi: .375,   LS: 71,  Ro: 58,   HW: 10.5, k: 1,   turn: [1, 16],  str: [2, 4.5],   size: 'Three-eighths',  clay: [0x2a221e, 0x756557], set: 'fields',  note: 'Prairie sprint car bullring. Flat on the bottom, steep up top.' },
+  lernerville:{ name: 'Lernerville',    place: 'Sarver, Pennsylvania',       mi: .4,     LS: 115, Ro: 77,   HW: 12,   k: .84, turn: [5, 9.5], str: [2, 4],     size: 'Four-tenths',    clay: [0x5e3626, 0xa06a52], set: 'trees',   note: 'Wide, smooth and good for every class.' },
+  charlotte:  { name: 'Charlotte',      place: 'Concord, North Carolina',    mi: .4,     LS: 99,  Ro: 87,   HW: 10,   k: .82, turn: [8, 12],  str: [5, 7],     size: 'Four-tenths',    clay: [0x74402a, 0xbd7a54], set: 'stadium', note: 'Red clay and big grandstands. World Finals territory.' },
+  knoxville:  { name: 'Knoxville',      place: 'Knoxville, Iowa',            mi: .5,     LS: 122, Ro: 106,  HW: 11,   k: .8,  turn: [1, 6],   str: [2, 4.5],   size: 'Half-mile',      clay: [0x251f1c, 0x6a5b4e], set: 'stadium', note: 'Flat black gumbo. The sprint car capital.' },
+  volusia:    { name: 'Volusia',        place: 'Barberville, Florida',       mi: .5,     LS: 101, Ro: 94,   HW: 11.5, k: .86, turn: [5, 9],   str: [3, 5],     size: 'Half-mile',      clay: [0x51463a, 0xab9a80], set: 'trees',   note: 'Where the season starts every February.' },
+  grove:      { name: 'Williams Grove', place: 'Mechanicsburg, Pennsylvania',mi: .5,     LS: 228, Ro: 73,   HW: 9,    k: .8,  turn: [5, 6.5], str: [2.5, 3],   size: 'Half-mile',      clay: [0x63382a, 0xaa7258], set: 'trees',   note: 'The longest straights here, into tight, flat turns. Brakes matter.' },
+  royal:      { name: 'Port Royal',     place: 'Port Royal, Pennsylvania',   mi: .5,     LS: 185, Ro: 83,   HW: 11,   k: .8,  turn: [3, 9.5], str: [1, 3],     size: 'Half-mile',      clay: [0x6d4022, 0xb67a48], set: 'fields',  note: 'The Speed Palace. Momentum all the way round.' },
+  eldora:     { name: 'Eldora',         place: 'Rossburg, Ohio',             mi: .5,     LS: 86,  Ro: 96,   HW: 11.5, k: .86, turn: [3, 15.5],str: [3, 6],     size: 'Half-mile',      clay: [0x3b322b, 0xa08b72], set: 'stadium', note: 'The Big E. Run it up against the wall if you dare.' },
+  bristol:    { name: 'Bristol dirt',   place: 'Bristol, Tennessee',         mi: .533,   LS: 131, Ro: 95,   HW: 8,    k: .85, turn: [16, 19], str: [5, 9],     size: 'Half-mile',      clay: [0x7a3e28, 0xbc7450], set: 'bowl',    note: 'The Last Great Colosseum with clay hauled over the concrete.' },
+};
+for (const id in TRACKS) TRACKS[id].id = id;
+let track, R, LS, HW, ARC, LEN, TB, SB;                     // TB, SB: slope (rise over run) at the bottom and at the wall, in the turns and on the straights
+function setTrack(id) {
+  track = TRACKS[id] || TRACKS.millbridge; const k = track.k; LS = track.LS * k; R = (track.Ro - track.HW) * k; HW = track.HW * max(.93, k); ARC = PI * R; LEN = 2 * (LS + ARC);
+  TB = track.turn.map(a => tan(a * DEG)); SB = track.str.map(a => tan(a * DEG)); return track;
+}
+setTrack('millbridge');
+const mod = s => ((s % LEN) + LEN) % LEN;
+const wrapS = q => { q = mod(q); return q > LEN / 2 ? q - LEN : q; };
+
+function pos(s, d) {                       // centreline distance + offset -> x, y, travel heading
+  s = mod(s); const h = LS / 2;
+  if (s < h) return { x: s, y: -R - d, th: 0 };
+  if (s < h + ARC) { const a = (s - h) / R - PI / 2; return { x: h + cos(a) * (R + d), y: sin(a) * (R + d), th: a + PI / 2 }; }
+  if (s < h + ARC + LS) return { x: h - (s - h - ARC), y: R + d, th: PI };
+  if (s < h + 2 * ARC + LS) { const a = (s - h - ARC - LS) / R + PI / 2; return { x: -h + cos(a) * (R + d), y: sin(a) * (R + d), th: a + PI / 2 }; }
+  return { x: s - LEN, y: -R - d, th: 0 };
+}
+function project(x, y) {
+  const h = LS / 2;
+  if (x > h) { const a = atan2(y, x - h); return { s: h + (a + PI / 2) * R, d: hypot(x - h, y) - R, th: a + PI / 2 }; }
+  if (x < -h) { const a = atan2(y, x + h); let u = a - PI / 2; if (u < 0) u += 2 * PI; return { s: h + ARC + LS + u * R, d: hypot(x + h, y) - R, th: a + PI / 2 }; }
+  if (y < 0) return { s: mod(x), d: -y - R, th: 0 };
+  return { s: h + ARC + (h - x), d: y - R, th: PI };
+}
+function turnness(s) {                     // 0 on a straight, 1 in a turn, eased at entry and exit
+  s = mod(s); const h = LS / 2, e = min(LS * .3, R * .4);
+  const f = a => smooth((s - a + e) / (2 * e)) * smooth((a + ARC - s + e) / (2 * e));
+  return max(f(h), f(h + ARC + LS));
+}
+/* the banking builds up slowly, starting well back on the straight and not all there until deep in the turn, so there is no hump to drive over */
+const lean = s => { s = mod(s); const h = LS / 2, a = LS * .42, b = ARC * .3, f = q => { q = clamp(q, 0, 1); return q * q * q * (q * (q * 6 - 15) + 10); }, t = m => f((s - m + a) / (a + b)) * f((m + ARC - s + a) / (a + b)); return max(t(h), t(h + ARC + LS)); };
+/* across the track the slope grows steadily from the bottom to the wall */
+const bank = (s, d = 0) => { const t = lean(s), x = clamp((d + HW) / (2 * HW), 0, 1); return atan(mix(mix(SB[0], SB[1], x), mix(TB[0], TB[1], x), t)); };
+const height = (s, d) => { const t = lean(s), lo = mix(SB[0], TB[0], t), hi = mix(SB[1], TB[1], t), x = clamp(d, -HW, HW + 1.2) + HW; return lo * x + (hi - lo) * x * x / (4 * HW); };
+/* Pit road: a lane inside the front straight. pit(s) is how far past the inside edge you can drive there. */
+const PIT = 5.8, PITV = 12.5, pitEnd = () => LS / 2 + 3, pitTaper = () => min(12, LS * .28), pit = s => PIT * smooth((pitEnd() - abs(wrapS(s))) / pitTaper());
+const inPit = (s, d) => d < -HW - .9 && pit(s) > 1;
+
+/* ---------- dirt surface ---------- */
+class Surface {
+  constructor(prep = 'normal') {                 // heavy: freshly watered, normal, slick: late in the night
+    const wet = { heavy: 1, normal: .9, slick: .5 }[prep] ?? .9; this.NS = 72; this.ND = 16; this.k = 1; this.t = 1;
+    this.tack = new Float32Array(this.NS * this.ND); this.loose = new Float32Array(this.NS * this.ND);
+    for (let i = 0; i < this.NS; i++) for (let j = 0; j < this.ND; j++) {
+      const u = (j + .5) / this.ND, n = sin(i * 12.9 + j * 78.2) * 43758.5, r = n - floor(n);
+      this.tack[i * this.ND + j] = min(1, wet + .1 * r - (prep == 'slick' ? .25 * smooth(1 - abs(u - .45) * 2.6) : 0));
+      this.loose[i * this.ND + j] = .1 * r + .55 * smooth((u - .83) / .1);
+    }
+  }
+  at(arr, s, d) {
+    const u = mod(s) / LEN * this.NS - .5, v = clamp((d + HW) / (2 * HW) * this.ND - .5, 0, this.ND - 1.001);
+    const i = floor(u), j = floor(v), a = u - i, b = v - j, N = this.NS, i0 = (i + N) % N, i1 = (i + 1) % N, D = this.ND;
+    return mix(mix(arr[i0 * D + j], arr[i0 * D + j + 1], b), mix(arr[i1 * D + j], arr[i1 * D + j + 1], b), a);
+  }
+  grip(s, d) {
+    const t = this.t = this.at(this.tack, s, d), l = this.at(this.loose, s, d);
+    const cushion = d > HW * .25 ? .15 * smooth(l * 1.3) : -.06 * l;     // a built-up cushion gives something to lean on
+    return mix(.78, 1, t) + cushion;
+  }
+  wear(s, d, amt) {
+    if (abs(d) > HW) return;
+    const i = floor(mod(s) / LEN * this.NS) % this.NS, j = clamp(floor((d + HW) / (2 * HW) * this.ND), 0, this.ND - 1), q = i * this.ND + j;
+    this.tack[q] = max(0, this.tack[q] - amt * this.k);
+    const m = min(this.loose[q], amt * this.k * 1.3); this.loose[q] -= m * .8;
+    if (j < this.ND - 1) this.loose[q + 1] = min(1, this.loose[q + 1] + m * .8 + amt * this.k * .16);
+  }
+  label(s, d) {
+    if (inPit(s, d)) return 'Pit road'; if (abs(d) > HW) return 'Against the wall';
+    const t = this.at(this.tack, s, d), l = this.at(this.loose, s, d);
+    return l > .5 && d > HW * .25 ? 'On the cushion' : t > .72 ? 'Tacky' : t > .4 ? 'Drying out' : 'Slick';
+  }
+}
+
+/* ---------- classes ----------
+   hp engine power, lb weight with the driver in (real numbers), pw power per kg (W) and m mass (kg) come from those, mu grip on tacky clay, df downforce per v^2, top m/s, L/Wd size, wb wheelbase, m mass kg, turn steering quickness
+   mb:1 runs at Millbridge */
+const K = 'Karts', M = 'Micros', D = 'Midgets', S = 'Small cars', F = 'Full size';
+const CLASSES = {
+  cadet:   { name: 'Cadet kart',          group: K, mb: 1, hp: 5, lb: 300,  mu: 1.50, df: .0020, top: 19, L: 1.80, Wd: 1.22, wb: 1.08,   turn: 1.10, cyl: 1, rev: 5200,  wing: 1, note: 'Where the kids start. Slow enough to learn a line, quick enough to be fun.' },
+  box:     { name: 'Box stock kart',      group: K, mb: 1, hp: 9, lb: 350,  mu: 1.52, df: .0028, top: 24, L: 1.95, Wd: 1.30, wb: 1.17,   turn: 1.10, cyl: 1, rev: 6200,  wing: 1, note: 'Small engine, big wing. Momentum is everything, so never lift more than you must.' },
+  flat:    { name: 'Flat kart',           group: K, mb: 1, hp: 14, lb: 375, mu: 1.62, df: .0012, top: 28, L: 1.98, Wd: 1.28, wb: 1.04,   turn: 1.08, cyl: 1, rev: 7000,  wing: 0, note: 'No cage and no wing, just you sitting an inch off the clay. Sticky and quick, but scrub any speed and it takes a lap to get it back.' },
+  inter:   { name: 'Intermediate kart',   group: K, mb: 1, hp: 45, lb: 400, mu: 1.53, df: .0046, top: 33, L: 1.98, Wd: 1.36, wb: 1.19,   turn: 1.12, cyl: 1, rev: 10800, two: 1, wing: 1, note: 'The step between box stock and the open karts.' },
+  outlaw:  { name: 'Open outlaw kart',    group: K, mb: 1, hp: 80, lb: 445, mu: 1.56, df: .0056, top: 41, L: 2.00, Wd: 1.40, wb: 1.20,   turn: 1.12, cyl: 1, rev: 12500, two: 1, wing: 1, note: 'Tiny, winged and quick to change direction. Twitchy when the track goes slick.' },
+  rmicro:  { name: 'Restricted micro',    group: M, mb: 1, hp: 85, lb: 750, mu: 1.56, df: .0046, top: 38, L: 2.55, Wd: 1.50, wb: 1.62,   turn: 1.05, cyl: 4, rev: 10000, wing: 1, note: 'A winged micro with the power held back. A good first real race car.' },
+  micro:   { name: 'Winged 600 micro',    group: M, mb: 1, hp: 160, lb: 725, mu: 1.60, df: .0052, top: 48, L: 2.55, Wd: 1.50, wb: 1.62,   turn: 1.05, cyl: 4, rev: 12500, wing: 1, note: '600cc motorcycle power under a full wing. The most balanced car here.' },
+  micron:  { name: 'Non-wing 600 micro',  group: M, mb: 1, hp: 160, lb: 700, mu: 1.58, df: .0006, top: 48, L: 2.50, Wd: 1.50, wb: 1.62,   turn: 1.05, cyl: 4, rev: 12500, wing: 0, note: 'Same car with the wing off. It slides more and wants a gentle right foot.' },
+  midget:  { name: 'Non-wing midget',     group: D, mb: 1, hp: 400, lb: 1035, mu: 1.61, df: .0006, top: 59, L: 3.05, Wd: 1.62, wb: 1.78,   turn: 1.02, cyl: 4, rev: 8800,  wing: 0, note: 'Short, powerful and sideways all the way round. Steer it with the throttle.' },
+  midgetw: { name: 'Winged midget',       group: D, mb: 1, hp: 400, lb: 1060, mu: 1.61, df: .0048, top: 59, L: 3.10, Wd: 1.62, wb: 1.78,   turn: 1.02, cyl: 4, rev: 8800,  wing: 1, note: 'Midget power with a wing holding it down. Carries far more speed through the turns.' },
+  mower:   { name: 'Racing mower',        group: S, mb: 1, hp: 35, lb: 600,  mu: 1.42, df: 0,     top: 22, L: 1.75, Wd: 1.12, wb: 1.15,   turn: 1.12, cyl: 1, rev: 5600,  wing: 0, note: 'Yes, they race lawn mowers at Millbridge. The blade is off. The dignity is optional.' },
+  mini:    { name: 'Mini Cup',            group: S, mb: 1, hp: 25, lb: 900,  mu: 1.50, df: .0008, top: 28, L: 2.85, Wd: 1.42, wb: 1.80,   turn: 1.02, cyl: 1, rev: 6800,  wing: 0, note: 'A half-scale stock car. Bump, draft and lean on people.' },
+  legend:  { name: 'Legend car',          group: S, mb: 1, hp: 122, lb: 1300, mu: 1.51, df: .0008, top: 41, L: 3.20, Wd: 1.55, wb: 1.85,   turn: 1.02, cyl: 4, rev: 10500, wing: 0, note: 'A 1930s coupe body over a motorcycle engine. Short wheelbase, quick hands.' },
+  mod:     { name: 'Modified',            group: F, hp: 750, lb: 2500, mu: 1.79, df: .0012, top: 68, L: 4.60, Wd: 1.95, wb: 2.74,  turn: .92, cyl: 8, rev: 7400, wing: 0, note: 'Open front wheels, heavy rear. Brake early, rotate it, then drive off the corner.' },
+  late:    { name: 'Dirt late model',     group: F, hp: 850, lb: 2300, mu: 1.84, df: .0020, top: 74, L: 5.05, Wd: 2.10, wb: 2.64,  turn: .94, cyl: 8, rev: 8000, wing: 0, note: 'Wedge body, huge side bite. Smooth hands and a wide entry pay off.' },
+  sprintn: { name: 'Non-wing sprint car', group: F, hp: 900, lb: 1400, mu: 1.74, df: .0006, top: 69, L: 3.75, Wd: 1.95, wb: 2.20,   turn: .97, cyl: 8, rev: 8200, wing: 0, note: 'A big V8 and nothing to pin it down. Full throttle is a decision, not a habit.' },
+  sprint:  { name: 'Winged sprint car',   group: F, hp: 900, lb: 1425, mu: 1.68, df: .0052, top: 75, L: 3.85, Wd: 1.95, wb: 2.20,   turn: .97, cyl: 8, rev: 8600, wing: 1, note: 'The fastest thing on dirt. Give it a half-mile and hold on.' },
+};
+for (const id in CLASSES) { const k = CLASSES[id]; k.id = id; k.m = k.lb * .4536; k.pw = k.hp * 745.7 / k.m; k.hold = .9; k.open = !['mini', 'legend', 'late'].includes(id); k.H = { Karts: 1.35, Micros: 1.5, Midgets: 1.55, 'Small cars': 1.25 }[k.group] || (id[0] == 's' ? 1.8 : 1.3); } CLASSES.flat.H = .98;
+
+/* ---------- upgrades and setup ---------- */
+const UPGRADES = {
+  engine:  { name: 'Engine',        max: 4, does: 'More power', per: '+4% power' },
+  tyres:   { name: 'Tires',         max: 4, does: 'More grip everywhere', per: '+1.2% grip' },
+  shocks:  { name: 'Shocks',        max: 3, does: 'Steadier in a slide', per: '+10% stability' },
+  weight:  { name: 'Light parts',   max: 3, does: 'Less weight to push and stop', per: '+2.5% power to weight' },
+  aero:    { name: 'Body and wing', max: 3, does: 'More downforce', per: '+7% downforce' },
+  brakes:  { name: 'Brakes',        max: 2, does: 'Stop later', per: '+10% braking' },
+};
+const upCost = (cls, lvl) => Math.round((260 + CLASSES[cls].pw * 1.2) * (1 + lvl * .9) / 10) * 10;
+/* transmissions, as the share of top speed each gear is good for. One gear: a centrifugal clutch. */
+const BOX = { cadet: [1], box: [1], flat: [1], mini: [1], inter: [.52, .76, 1], outlaw: [.44, .61, .75, .88, 1], mower: [.42, .70, 1], legend: [.39, .56, .71, .86, 1], midget: [.56, 1], midgetw: [.56, 1], sprint: [.56, 1], sprintn: [.56, 1], mod: [.39, .67, 1], late: [.39, .67, 1] }, MOTO = [.434, .589, .705, .805, .897, 1];
+/* final drive with the setup in the middle, to one */
+const FINAL = { cadet: 4.8, box: 4.6, flat: 4.1, inter: 4.2, outlaw: 3.9, rmicro: 3.6, micro: 3.3, micron: 3.3, midget: 5.9, midgetw: 5.7, mower: 6.1, mini: 5.2, legend: 4.1, mod: 6.2, late: 5.8, sprintn: 5.6, sprint: 5.3 };
+const ratio = (cls, g) => FINAL[cls] / (1 + .05 * g);
+// each setup value runs from -3 to 3, 0 is the baseline; gearing goes on to 8
+const SETUP = {
+  gear:    { name: 'Gearing',       lo: 'Short',  hi: 'Tall',  tip: 'The final drive. Short pulls harder off the corner but runs out of revs. If you keep hitting the limiter, go taller.', max: 8 },
+  stagger: { name: 'Tire stagger',  lo: 'Less',   hi: 'More',  tip: 'A bigger right rear helps the car turn left by itself, and drags a little on the straights.' },
+  balance: { name: 'Chassis',       lo: 'Tight',  hi: 'Loose', tip: 'Tight pushes and is easy to trust. Loose rotates and needs catching.' },
+  tyre:    { name: 'Tire compound', lo: 'Soft',   hi: 'Hard',  tip: 'Soft bites a tacky track. Hard holds up when it goes slick.' },
+  wing:    { name: 'Wing or spoiler', lo: 'Flat', hi: 'Steep', tip: 'Steep adds grip at speed and costs top end.' },
+  bias:    { name: 'Brake bias',    lo: 'Front',  hi: 'Rear',  tip: 'Rear bias helps you back it into the corner. Too much and it comes round.' },
+};
+function buildCar(cls, up = {}, su = {}) {
+  const k = { ...CLASSES[cls] }, u = n => clamp(up[n] | 0, 0, UPGRADES[n].max), s = n => clamp(+su[n] || 0, -3, SETUP[n].max || 3) / 3;
+  k.pw *= (1 + .04 * u('engine')) * (1 + .025 * u('weight')); k.m *= 1 - .025 * u('weight');
+  k.top *= (1 + .012 * u('engine')) * (1 + .15 * s('gear')) * (1 - .025 * s('wing'));
+  k.mu *= 1 + .012 * u('tyres'); k.df = (k.df + (k.wing ? .0004 : .0003) * s('wing')) * (1 + .07 * u('aero')) * (1 + .2 * s('wing')); k.dragW = .16 * s('wing'); k.gearing = 1 + .15 * s('gear');
+  k.stab = .1 * u('shocks'); k.brk = 1 + .1 * u('brakes'); k.stag = s('stagger'); k.bal = s('balance'); k.comp = s('tyre'); k.bias = s('bias');
+  if (k.df < 0) k.df = 0; return k;
+}
+
+/* ---------- chassis ----------
+   Everything is per kilogram of car, so forces are in m/s^2.
+   rw share of weight on the rear, lw share on the left, h height of the centre of gravity (m), tw track width (m), front share of the roll stiffness (rf),
+   fq how quickly the body rolls (Hz), rs rear steer: how far the rear axle turns under the car as it leans on the right rear (rad per m/s^2),
+   side force from the bodywork or wing boards when sideways, cd drag, fb front share of the braking, eb engine braking, ax inertia of the rear axle and driveline,
+   nose front tyre against rear tyre, drift the body angle a tidy driver carries (rad), hold the angle where full driving help steps in */
+const CHASSIS = {
+  Karts:        { rw: .57, lw: .54, h: .30, tw: 1.06, rf: .50, fq: 4.2, rs: 0,     side: .0022, cd: .0016, fb: 0,   eb: .9,  ax: .10, nose: 1.02, drift: .10, hold: .42 },
+  flat:         { rw: .56, lw: .57, h: .24, tw: 1.06, rf: .50, fq: 4.8, rs: 0,     side: .0026, cd: .0012, fb: 0,   eb: .7,  ax: .10, nose: 1.02, drift: .08, hold: .38 },
+  Micros:       { rw: .58, lw: .55, h: .36, tw: 1.22, rf: .52, fq: 2.7, rs: .0012, side: .0030, cd: .0014, fb: .3,  eb: 1.2, ax: .11, nose: 1.03, drift: .16, hold: .50 },
+  Midgets:      { rw: .59, lw: .55, h: .39, tw: 1.32, rf: .52, fq: 2.3, rs: .0014, side: .0012, cd: .0011, fb: .3,  eb: 1.5, ax: .10, nose: 1.04, drift: .24, hold: .60 },
+  'Small cars': { rw: .55, lw: .53, h: .36, tw: 1.22, rf: .52, fq: 2.2, rs: .0010, side: .0010, cd: .0009, fb: .5,  eb: 1.1, ax: .10, nose: 1.02, drift: .13, hold: .46 },
+  sprint:       { rw: .60, lw: .55, h: .39, tw: 1.56, rf: .52, fq: 2.1, rs: .0014, side: .0034, cd: .0017, fb: .3,  eb: 1.8, ax: .10, nose: 1.04, drift: .20, hold: .58 },
+  sprintn:      { rw: .60, lw: .56, h: .39, tw: 1.56, rf: .52, fq: 2.0, rs: .0016, side: .0010, cd: .0009, fb: .3,  eb: 1.8, ax: .10, nose: 1.05, drift: .30, hold: .66 },
+  late:         { rw: .57, lw: .54, h: .43, tw: 1.68, rf: .50, fq: 1.5, rs: .0095, side: .0018, cd: .0008, fb: .42, eb: 1.8, ax: .09, nose: 1.05, drift: .24, hold: .60 },
+  mod:          { rw: .59, lw: .55, h: .46, tw: 1.62, rf: .50, fq: 1.5, rs: .0070, side: .0010, cd: .0008, fb: .42, eb: 1.8, ax: .09, nose: 1.05, drift: .22, hold: .58 },
+};
+for (const id in CLASSES) CLASSES[id].ch = { ...(CHASSIS[id] || CHASSIS[CLASSES[id].group]) };
+
+/* ---------- one tyre on dirt ----------
+   vx, vy how fast the ground goes by in the wheel's own frame, w how fast the tread is turning, N load, mu grip, ap slip angle where it pulls hardest, fade what is left when it slides.
+   Grip is shared between driving and cornering: spin the tyre and its side bite goes away. The answer comes back in TX, TY. */
+let TX = 0, TY = 0, TQ = 0;
+function tyre(vx, vy, w, N, mu, ap, fade) {
+  const D = max(abs(vx), abs(w), 3.5), sx = (w - vx) / D / (ap * .85), sy = -vy / D / ap, q = TQ = hypot(sx, sy);
+  if (q < 1e-7 || N <= 0) { TX = TY = 0; return; }
+  const c = 2 * q / (1 + q * q), F = mu * N * (q < 1 ? c : fade + (1 - fade) * c) / q; TX = F * sx; TY = F * sy;
+}
+const AI = { look0: 11.2, look: .82, kb: 3.9, kr: .18, ke: 1, ff: 3, slew: 81, slip: .78, sat: .65, satk: 2.2, hold: .97, yaw: .1 };      // how the computer drivers use the wheel and the gas
+const FEEL = { wet: .20, dry: .29, soft: .06, load: .10, cushion: .42, yaw: .23, lead: -.06, d0: .71, d1: 1.5, catch: .54, trail: 1.3, bite: 1.3, keys: 1.3, gasF: .52, gasS: .48, gasK: 0, wide: .95, spinF: .14, spinS: .45, calm: .27, hand: 2.8, back: 5.2, rack: 13, build: 1.8, squat: .74, nose: .07, iz: 1.7, curve: .6, trailF: .97, hang: .3, hold: .24, loose: .25, handK: 9, curveK: 1, looseK: 0, yawS: .07, rub: .075 };      // rub: how hard a car that rides the wall is held back, as a share of its speed each second
+class Car {
+  constructor(o) {
+    Object.assign(this, { x: 0, y: 0, h: 0, vx: 0, vy: 0, r: 0, s: 0, d: 0, th: 0, prog: 0, lap: 0, in: { steer: 0, gas: 0, brake: 0 }, delta: 0, spin: 0, ax: 0, ay: 0, beta: 0, grip: 1,
+      help: 1, bump: 0, stuck: 0, ghost: 0, lapT: 0, last: 0, best: 0, lane: 0, laneT: 0, skill: 1, done: 0, think: 0, z: 0, vz: 0, roll: 0, rollv: 0, pitch: 0, pitchv: 0, tumble: 0, rest: 0, dmg: 0, wingOff: false, ev: [], pull: 0, work: 0, gear: 0, clutch: 0, rev: 0, cutT: 0, onT: 1, cuts: 0, free: true, rut: 0, shake: 0, wob: Math.random() * 9,
+      w: 0, pow: 0, hand: 0, sx: 0, sxv: 0, sy: 0, syv: 0, inn: 0, rs: 0, sat: 0, satf: 0, stagM: 0, trim: 0, load: [0, 0, 0, 0] }, o);
+  }
+  place(s, d, v) {
+    const p = pos(s, d); this.x = p.x; this.y = p.y; this.h = this.th = p.th; this.s = mod(s); this.d = d;
+    this.vx = cos(p.th) * v; this.vy = sin(p.th) * v; this.r = v * turnness(s) / (R + d); this.spin = 0; this.delta = 0; this.ax = this.ay = 0; this.stuck = 0; this.lane = this.laneT = d; this.z = this.vz = this.roll = this.rollv = this.pitch = this.pitchv = this.tumble = this.rest = 0;
+    this.w = v; this.sx = this.sxv = this.sy = this.syv = this.inn = this.rs = this.stagM = 0;
+  }
+  get v() { return hypot(this.vx, this.vy); }
+  track() {                                    // work out where on the track we are now
+    const p = project(this.x, this.y); let ds = p.s - this.s; if (ds > LEN / 2) ds -= LEN; if (ds < -LEN / 2) ds += LEN;
+    this.s = p.s; this.d = p.d; this.th = p.th; return ds;
+  }
+  step(dt, surf) {
+    if (this.tumble) return this.fly(dt, surf);
+    const k = this.k, C = k.ch, I = this.in, c = cos(this.h), n = sin(this.h), hurt = this.dmg, air = this.z > .04 ? .1 : 1, s = this.s, d = this.d;
+    const vf = this.vx * c + this.vy * n, vl = -this.vx * n + this.vy * c, v = hypot(vf, vl), pz = this.pz = inPit(s, d), bk = bank(s, d), rw = C.rw, a = k.wb * rw, b = k.wb - a, tw = C.tw, help = this.help;
+    this.beta = v > 2 ? atan2(vl, abs(vf)) : 0; const beta = this.beta;
+
+    // the body leans and squats on its springs, so weight takes a moment to move
+    const wn = C.fq * 2 * PI, ze = .55 + .12 * (k.stab || 0) * 10; this.sxv += ((this.ax - this.sx) * wn * wn - 2 * ze * wn * this.sxv) * dt; this.sx += this.sxv * dt; this.syv += ((this.ay - this.sy) * wn * wn - 2 * ze * wn * this.syv) * dt; this.sy += this.syv * dt;
+
+    // load on each tyre: rest weight, squat and dive, body roll, banking, downforce, bumps
+    const down = k.df * v * v * (1 - .45 * hurt) * (this.wingOff ? .15 : 1) * cos(beta), Ng = max(2, g * cos(bk) + this.inn * sin(bk)), dive = this.sx * C.h / k.wb * (this.sx > 0 ? FEEL.squat : 1), rf = clamp(C.rf - .07 * (k.bal || 0), .3, .7);
+    const Nf = max(0, Ng * (1 - rw) - dive + down * .4) * air, Nr = max(0, Ng * rw + dive + down * .6) * air, roll = this.sy * C.h / tw * air, bump = this.rut * .09;
+    const L = this.load; L[0] = clamp(Nf * C.lw - roll * rf, 0, Nf); L[1] = Nf - L[0]; L[2] = clamp(Nr * (C.lw - .02) - roll * (1 - rf), 0, Nr); L[3] = Nr - L[2]; L[0] *= 1 + bump; L[1] *= 1 - bump * .7; L[2] *= 1 - bump; L[3] *= 1 + bump * .8;
+
+    // what the ground gives each tyre
+    const base = k.mu * (1 - .07 * hurt), comp = k.comp || 0, off = c * cos(this.th) + n * sin(this.th), ofy = c * sin(this.th) - n * cos(this.th);      // turn wheel offsets into track offsets
+    const Nref = g / 4; let soft = 0, Fx = 0, Fy = 0, Mz = 0;
+
+    // steering. Hands off, the front wheels trail along the way the car is going (caster does this in the real thing); the driver turns them away from that.
+    const hs = clamp((help - .5) / .5, 0, 1), af = v > 1 ? atan2(vl + a * this.r, max(abs(vf), 2.5)) : 0, path = v > 4 ? this.ay / v : this.r, live = clamp((vf - 1) / 5, 0, 1);
+    const wet = clamp(surf.t, 0, 1), ap0 = mix(FEEL.dry, FEEL.wet, wet), lock = mix(.36, ap0 * 1.12, hs) * (.9 + .1 * k.turn) + .16 * (1 - clamp(v / 14, 0, 1));
+    // power on: the harder you are on the gas, the less the driving help gets in the way, so the rear tires can break loose and bring the back end round
+    const own = this.you && !this.auto, soft4 = clamp((1 - help) / .12, 0, 1); this.pow += ((own ? clamp((I.gas - .45) / .5, 0, 1) * (this.keys ? FEEL.gasK : mix(FEEL.gasF, FEEL.gasS, soft4)) : 0) - this.pow) * min(1, dt * (I.gas < .5 ? 9 : FEEL.build)); const pow = this.pow;
+    // hands take time to turn a heavy wheel, more so at speed; letting it run back to the middle is quicker
+    if (own) { const q = I.steer - this.hand, rate = (q * this.hand < 0 ? FEEL.back : FEEL.hand) * k.turn * (1.35 - .5 * clamp(v / 40, 0, 1)) * (this.keys ? FEEL.handK : 1); this.hand += clamp(q, -rate * dt, rate * dt); } else this.hand = I.steer; const steer = own ? Math.sign(this.hand) * abs(this.hand) ** (this.keys ? FEEL.curveK : FEEL.curve) : this.hand;
+    const deep = steer * beta < 0 && vf > 0 ? clamp((abs(beta + (this.r - path) * FEEL.lead) - C.hold * FEEL.d0) / (C.hold * FEEL.d1), 0, 1) : 0; let cmd = steer * lock * (1 + pow * FEEL.nose) * (1 - hs * deep * (1 - pow)) + (own ? mix(FEEL.trail, FEEL.trailF, hs) - (steer * beta < 0 ? abs(steer) * mix(FEEL.hang, 1, pow) * FEEL.hold : 0) : 1) * af * live + this.pull * hurt * .035;
+    if (live) {
+      cmd += this.trim * (1 - .6 * abs(steer)) * live;                                 // hold it against the stagger and the banking
+      const over = abs(beta) - C.hold * mix(1.5, 1, hs) * (1 + pow * FEEL.wide), out = (this.r - path) * beta < 0 ? 1 - pow * FEEL.calm : 1; cmd += live * hs * ((over > 0 ? Math.sign(beta) * over * FEEL.catch : 0) - clamp(this.r - path, -2, 2) * out * (this.you && !this.auto ? (FEEL.yaw + FEEL.yawS * soft4) * (this.keys ? FEEL.keys : 1) : AI.yaw) * (1 + (k.stab || 0) * 3));      // driving help: catch a big slide, calm the tail
+    }
+    const lim = k.open ? .78 : .7; this.delta += (clamp(cmd, -lim, lim) - this.delta) * min(1, dt * (own ? FEEL.rack : 16));
+    // the rear axle turns a little under a leaning late model or modified, which is what hangs the tail out
+    this.rs += (-clamp(this.sy * C.rs * (.75 + .45 * I.gas), -.05, .16) - this.rs) * min(1, dt * 9);
+
+    // front tyres
+    const cd = cos(this.delta), sd = sin(this.delta), wantB = I.brake * (vf > .8 ? 1 : 0) * (k.brk || 1), fb = clamp(C.fb - .12 * (k.bias || 0), 0, .7); let fsat = 0;
+    for (let i = 0; i < 2; i++) {
+      const y = i ? -tw / 2 : tw / 2, m = this.ground(surf, s + a * off + y * ofy, d + a * ofy - y * off, base, comp), px = vf - this.r * y, py = vl + this.r * a, wx = px * cd + py * sd, wy = -px * sd + py * cd, N = L[i], mu = m * C.nose * clamp(1 - FEEL.load * (N / Nref - 1), .72, 1.1);
+      tyre(wx, wy, wx, N, mu, this.gap, this.gfade); fsat = max(fsat, TQ); let fy = TY + this.plough(wy, N), fx = 0; if (fb && wantB) { const cap = mu * N * .95, q = min(cap, wantB * 11 * fb * N / max(1, Nf)); fx = -q * Math.sign(wx); fy *= sqrt(max(.08, 1 - (q / (mu * N + .01)) ** 2)); }
+      const X = fx * cd - fy * sd, Y = fx * sd + fy * cd; Fx += X; Fy += Y; Mz += a * Y - y * X; soft = max(soft, this.gsoft);
+    }
+    this.satf = fsat;
+
+    // engine to rear axle. Both rear wheels are locked together, and the right one is bigger.
+    const drive = this.engine(dt, vf) * I.gas * (1 - .25 * hurt), cr = cos(this.rs), sr = sin(this.rs), stg = k.stagger = (.5 + .4 * (k.stag || 0)) * tw / (R + 2); let kF = 0, TXs = 0, rsat = 0, M2 = 0, gr = 0;
+    for (let i = 0; i < 2; i++) {
+      const y = i ? -tw / 2 : tw / 2, m = this.ground(surf, s - b * off + y * ofy, d - b * ofy - y * off, base, comp), px = vf - this.r * y, py = vl - this.r * b, wx = px * cr + py * sr, wy = -px * sr + py * cr, N = L[2 + i], mu = m * clamp(1 - FEEL.load * (N / Nref - 1), .72, 1.1), wi = this.w * (1 + (i ? .5 : -.5) * stg);
+      tyre(wx, wy, wi, N, mu, this.gap, this.gfade); gr += m; const q = TQ, D = max(abs(wx), abs(wi), 3.5);
+      // a tire spinning on dirt digs and polishes: it neither drives nor holds the way a gripping one does
+      { const lose = 1 - (own && this.keys ? FEEL.looseK : FEEL.loose) * smooth(((wi - wx) / D / (this.gap * .85) - 1) / 1.6); TX *= lose; TY *= lose; }
+      rsat = max(rsat, q * (N > 1 ? 1 : 0)); kF += 2 * mu * N / (this.gap * .85 * D) / (1 + q * q); const fy = TY + this.plough(wy, N), X = TX * cr - fy * sr, Y = TX * sr + fy * cr; TXs += TX; Fx += X; Fy += Y; Mz += -b * Y - y * X; M2 -= y * TX; soft = max(soft, this.gsoft);
+    }
+    this.sat = rsat; this.grip += (gr / 2 / base - this.grip) * min(1, dt * 4); this.stagM += (M2 - this.stagM) * min(1, dt * 5);
+    let T = drive; if (help > .72) {                                                       // throttle help: a steady right foot that keeps the wheels from spinning away
+      const as = clamp((help - .72) / .24, 0, 1), slip = mix(.5, this.gap * (this.you && !this.auto ? FEEL.bite : AI.slip), as) * clamp(1.25 - max(0, abs(beta) - C.hold * .75) * 3 * (1 - pow), .25, 1) + pow * mix(FEEL.spinS, FEEL.spinF, as), top = max(vf, 0) * (1 + slip) + 1.6; T = min(T, max(0, TXs + (C.ax * (top - this.w)) / dt * .25));
+      this.tc = T < drive - .5;
+    } else this.tc = false;
+    // full help also breathes the gas for you when the turn is coming up too fast; on keys and touch, where the gas is all or nothing, it steps in sooner
+    let ease = 0; if (this.you && !this.auto && help > .95 && !pz && vf > 6) {
+      const m0 = mod(s), h = LS / 2, to = m0 < h ? h - m0 : m0 < h + ARC * .72 ? 0 : m0 < h + ARC + LS ? h + ARC + LS - m0 : m0 < h + ARC * 1.72 + LS ? 0 : LEN - m0 + h, vc = cornerSpeed(k, clamp(d, -HW * .5, HW * .5), this.grip) * (this.keys ? .96 : 1.07) * (this.wingOff ? .8 : 1), over = v - sqrt(vc * vc + 13 * max(0, to - 4)); if (over > 0 && (to > 0 || this.keys)) { T *= clamp(1 - over * .6, 0, 1); ease = clamp((over - .8) * .5, 0, .55); }
+    }
+    if (pz && vf > PITV) T = 0; const rb = max(wantB, ease * .8) * 11 * (1 - fb) * (help > .8 ? clamp((abs(this.w) / max(vf, 1) - .72) * 5, 0, 1) : 1), idle = (1 - min(1, I.gas * 3)) * C.eb * clamp(this.rev * 1.3, .15, 1.2) * (this.clutch > 0 || this.manOn && this.gear < 0 ? 0 : 1) + (this.drag2 || 0);
+    const stop = (rb + (vf > .5 ? idle : 0)) * (this.w > 0 ? 1 : -1), w0 = this.w; this.w += dt * (T - stop - TXs) / (C.ax + dt * kF); if (w0 > 0 && this.w < 0 && (rb || idle)) this.w = 0;
+    this.spin = clamp((this.w - max(vf, 0)) / 16, 0, 1.4);
+    if (vf < 3 && I.brake > .1 && !(T > .3)) { if (vf < .8 && !(pz && (this.work > 0 || !this.free)) && vf > -4) { Fx -= I.brake * 3; this.w = vf; } else if (vf < .8) { this.vx *= 1 - min(1, dt * 8); this.vy *= 1 - min(1, dt * 8); this.w = vf; } }
+    if (pz && vf > PITV) Fx -= min(6, (vf - PITV) * 3);
+
+    // air on the wing boards or the body sides: it pushes back against the slide and stands behind the centre of gravity, so it steadies the car
+    const sideA = -C.side * v * vl * (1 - .5 * hurt) * (this.wingOff ? .3 : 1), tyreY = Fy; Fy += sideA; Mz += -sideA * k.wb * .12;
+    const rollR = v > .3 ? .22 + 1.1 * soft * soft + .1 * wet : v * .7; Fx -= (rollR + C.cd * (1 + (k.dragW || 0)) * v * abs(vf)) * (vf > 0 ? 1 : -1);
+    const slope = v > .5 && !pz ? g * sin(bk) : 0, o = this.th - PI / 2, gx = -slope * cos(o), gy = -slope * sin(o);      // banking pulls the car down towards the infield
+    this.ax = Fx; this.ay = tyreY; this.inn += ((v > 3 ? -(Fx * c - Fy * n + gx) * cos(o) - (Fx * n + Fy * c + gy) * sin(o) : 0) - this.inn) * min(1, dt * 10);
+    // steering held against the pull of stagger and banking
+    const Cf = 2 * base * max(Nf, 1) / this.gap, side = slope * (sin(o) * c - cos(o) * n); this.trim = clamp((-this.stagM / k.wb + side * (1 - rw)) / Cf, -.12, .12);
+    this.vx += (Fx * c - Fy * n + gx) * dt; this.vy += (Fx * n + Fy * c + gy) * dt;
+    if (v < 2) this.r *= 1 - min(1, dt * 5);
+    this.r = clamp(this.r + Mz / (a * b * FEEL.iz + .02) * dt, -6, 6); this.h = wrap(this.h + this.r * dt); this.x += this.vx * dt; this.y += this.vy * dt;
+
+    // ruts and chop: worse where the dirt is piled up or worn through
+    const chop = (soft * .9 + (1 - surf.t) * .35) * min(1, v / 14); this.rut = (sin(this.s * 2.1 + this.d * 3) + sin(this.s * 3.7 - this.d * 5)) * chop; this.shake = chop;
+    this.lean(dt, surf, v, tyreY, Nf + Nr); this.wall(dt); this.prog += this.track(); this.after(dt, surf);
+  }
+  /* grip of the dirt under one wheel, plus the slip angle it likes (gap), what is left past that (gfade) and how much loose dirt there is (gsoft) */
+  ground(surf, s, d, base, comp) {
+    const t = surf.t = surf.at(surf.tack, s, d), l = surf.at(surf.loose, s, d), out = abs(d) > HW ? .88 : 1; this.gsoft = l; this.gap = mix(FEEL.dry, FEEL.wet, t) + FEEL.soft * l; this.gfade = mix(.95, .87, t) + .05 * l;
+    return base * mix(.74, 1, t) * (1 - .05 * l) * (1 - comp * (t - .55) * .1) * out;
+  }
+  /* sliding sideways into loose dirt ploughs it up, and the pile pushes back: this is what holds a car up on the cushion */
+  plough(vy, N) { return this.gsoft > .12 ? -clamp(vy / 5, -1, 1) * this.gsoft * FEEL.cushion * N : 0; }
+  /* Pull at the rear tyres from the engine, m/s^2. Automatic uses a low gear to get going and then stays in high, like the real cars; with the stick you pick. */
+  engine(dt, vf) {
+    const top = (this.vt || this.k.top) * GEARED * (this.k.gearing || 1), G = this.G || (this.G = BOX[this.k.id] || MOTO), v = max(vf, 0); this.drag2 = 0; if (this.clutch > 0) this.clutch -= dt; let r;
+    /* neutral: nothing turns the wheels, so the motor just follows your foot. It revs up quicker than it falls, and hits the same limiter */
+    if (this.manOn && this.gear < 0) { const I = this.in.gas; if (this.cutT > 0) this.cutT -= dt; else this.onT += dt; let n = this.nr ?? min(this.rev, 1); n += this.cutT > 0 ? -2.6 * dt : I > .02 ? (I * 1.32 + .02 - n) * (1 - Math.exp(-dt * (1.2 + 2.5 * I))) : (.10 - n) * (1 - Math.exp(-dt * 1.9)); if (n > LIMIT && this.cutT <= 0 && this.onT > .032) { this.cutT = .055; this.onT = 0; this.cuts++; } this.nr = this.rev = min(n, 1.09); return 0; } this.nr = null;
+    if (!this.manOn || G.length < 2) { let i = 0;  while (i < G.length - 1 && v > G[i] * top * .97) i++; this.gear = i; if (this.hi) { if (v < .34 * top) this.hi = 0; } else if (v > .5 * top) { this.hi = 1; this.clutch = .08; } r = this.hi ? 1 : .55; }
+    else { if (v < 2.2) this.gear = 0; r = G[this.gear]; }
+    const q = max(this.w, 0) / (r * top); this.rev = q; if (this.cutT > 0) this.cutT -= dt; else this.onT += dt; if (this.clutch > 0) return 0;
+    /* hard rev limiter: the spark is cut dead at redline, comes back, and is cut again for as long as you hold it there */
+    if (q > LIMIT && this.cutT <= 0 && this.onT > .032 && this.in.gas > .25) { this.cutT = .055; this.onT = 0; this.cuts++; } if (this.cutT > 0) { this.drag2 = 1.5; return 0; } if (this.manOn && q > 1.08 && this.gear < G.length - 1) this.drag2 = min(4, (q - 1.08) * 20);
+    return this.k.pw / (r * top) * max(0, 1.64 - .657 * q * q) * (this.manOn && r > .4 && q < .3 ? .45 + 1.8 * q : 1) * clamp((1.12 - q) * 20, 0, 1);
+  }
+  shift(d) {                                   // 1 changed, 0 no such gear, -1 would over-rev
+    const G = this.G; if (!G || !this.manOn) return 0; const n = clamp(this.gear + d, -1, G.length - 1); if (n == this.gear) return 0; const top = (this.vt || this.k.top) * GEARED * (this.k.gearing || 1);
+    if (n < 0) { this.gear = -1; this.nr = min(this.rev, 1); this.clutch = 0; return 1; } if (this.gear < 0) { const t = G.length > 1 ? G[0] : this.hi ? 1 : .55, w = min(this.nr || 0, 1) * t * top; if (this.v / (t * top) > 1.18) return -1; this.gear = 0; this.nr = null; this.clutch = .05; if (w > this.w) this.w = min(w, this.w + 9) * .85 + this.w * .15; return 1; }      /* drop it in gear with the motor singing and the tires light up */ if (d < 0 && this.v / (G[n] * top) > 1.18) return -1; this.gear = n; this.clutch = d > 0 ? .1 : .06; return 1;
+  }
+  /* Body on its springs. Push it past the balance point and it goes over. */
+  lean(dt, surf, v, side, N) {
+    const k = this.k, C = k.ch;
+    if (this.z > 0 || this.vz > 0) { this.vz -= g * dt; this.z += this.vz * dt; if (this.z <= 0) { this.z = 0; this.vz = 0; } }
+    else {
+      this.rollv += (-this.roll * 60 - this.rollv * 7) * dt; this.pitchv += (-this.pitch * 70 - this.pitchv * 9) * dt;
+      // more side bite than the weight can hold down lifts the inside wheels, then keeps going
+      const tip = abs(side) * C.h * (k.open && k.m < 1000 ? .86 : .7) * (1 + abs(this.roll)) - N * C.tw * .5 * (1 + (side > 0 ? .1 : -.1)); if (tip > 0) this.rollv += Math.sign(side) * tip * 2.2 * dt;
+    }
+    // sliding broadside at speed can dig a tyre in
+    if (abs(this.beta) > 1.15 && v > 15 && this.z <= 0 && k.H / k.Wd > .85) this.rollv -= Math.sign(this.beta) * (v - 11) * k.H / k.Wd * (.8 + surf.at(surf.loose, this.s, this.d)) * dt * 2.2;
+    this.roll += this.rollv * dt; this.pitch += this.pitchv * dt;
+    if (abs(this.roll) > .72 || abs(this.pitch) > .8) this.flip();
+  }
+  flip() { if (this.tumble) return; this.tumble = .001; this.rest = 0; this.vz = max(this.vz, 1.2); this.ev.push('flip'); }
+  /* dv is the change in speed in m/s along nx,ny (world). Big enough and the car leaves the ground. */
+  knock(dv, nx, ny, soft) {
+    const k = this.k, lat = -nx * sin(this.h) + ny * cos(this.h), lon = nx * cos(this.h) + ny * sin(this.h), th = (k.m > 1000 ? 7.5 : k.open ? 4.6 : 6.5) + (soft ? 1.4 : 0);
+    if (dv > 2.2) { this.dmg = min(1, this.dmg + (dv - 2.2) * (soft ? .02 : .04) * (this.tough ?? 1)); if (!this.pull) this.pull = lat > 0 ? 1 : -1; }
+    if (dv > 1.2) { this.rollv -= lat * dv * .42 * k.H; this.pitchv -= lon * dv * .16; }
+    if (dv > th) { const e = dv - th; this.vz = max(this.vz, min(5.5, e * (k.open ? .62 : .32))); this.rollv -= lat * e * (k.open ? 1.25 : .6); this.pitchv -= lon * e * .22; if (e > 1.5) this.z = max(this.z, .05); }
+    this.rollv = clamp(this.rollv, -9, 9); this.pitchv = clamp(this.pitchv, -4, 4);
+    if (dv > 7 && k.wing && !this.wingOff && this.tough !== 0) { this.wingOff = true; this.ev.push('wing'); }
+  }
+  /* Tumbling: a box thrown across the clay, bouncing on whatever corner is lowest */
+  fly(dt, surf) {
+    const k = this.k, w = k.Wd / 2, l = k.L / 2; this.tumble += dt; this.vz -= g * dt; this.z += this.vz * dt; this.roll += this.rollv * dt; this.pitch += this.pitchv * dt;
+    const cr = cos(this.roll), sr = sin(this.roll), cp = cos(this.pitch), sp = abs(sin(this.pitch));
+    const low = min(0, k.H * cr * cp) - abs(sr) * w * cp - sp * l * .8, touch = this.z + low <= 0;
+    if (touch) {
+      const hit = -this.vz; this.z = -low; if (this.vz < 0) this.vz = hit > 1.2 ? hit * .32 : 0;
+      if (hit > 2) { this.hit = max(this.hit || 0, hit); this.dmg = min(1, this.dmg + hit * .018 * (this.tough ?? 1)); if (cr < 0 && k.wing && !this.wingOff && this.tough !== 0) { this.wingOff = true; this.ev.push('wing'); } this.ev.push('dirt'); }
+      const v = this.v, slow = min(v, g * .62 * dt); if (v > 0) { this.vx *= 1 - slow / v; this.vy *= 1 - slow / v; }
+      const vl = -this.vx * sin(this.h) + this.vy * cos(this.h), rad = (w + k.H / 2) / 1.6;
+      this.rollv += (-vl / rad - this.rollv) * min(1, dt * 3.2); this.rollv -= sin(4 * this.roll) * 9 * dt; this.pitchv += (-sin(this.pitch) * 26 - this.pitchv * 5) * dt; this.r *= 1 - 1.8 * dt;
+    }
+    this.h = wrap(this.h + this.r * dt); this.x += this.vx * dt; this.y += this.vy * dt; this.beta = 0; this.spin *= 1 - dt; this.ax = 0; this.lapWait = 0;
+    this.wall(); this.prog += this.track(); this.after(dt, surf);
+    if (touch && this.v < 1.6 && abs(this.rollv) < 1.1) this.rest += dt; else this.rest = max(0, this.rest - dt);
+    if (cr > .86 && touch && abs(this.rollv) < 1.6 && this.tumble > .5) { this.tumble = 0; this.rest = 0; this.roll = wrap(this.roll); this.pitch = wrap(this.pitch); this.z = 0; this.vz = 0; this.stuck = 0; }   // landed on its wheels
+  }
+  after(dt, surf) {
+    this.bump *= 1 - 5 * dt; this.age = (this.age || 0) + dt; if (this.ghost > 0) this.ghost -= dt;
+    const w = dt * (1 + 2 * this.spin), q = this.k.Wd * .3; surf.wear(this.s, this.d - q, w); surf.wear(this.s, this.d + q, w);
+  }
+  /* a hit from another car: change in speed and in spin. The car's own weight is already in the numbers. */
+  shoved(d, k = 1) { const q = hypot(d[0], d[1]) * k; this.vx += d[0] * k; this.vy += d[1] * k; this.r = clamp(this.r + d[2] * k, -6, 6); if (q > .001) this.knock(q, d[0] * k / q, d[1] * k / q); return q; }
+  /* Online, one bump can be seen on both computers, a moment apart. Each keeps count of what the other way of hearing about it
+     has already done to the car, so the same bump is felt once. from: which count to use up first, 'net' or 'own' */
+  take(o, d, from) {
+    const b = (this.bumps ??= new Map()), e = b.get(o) || { net: [], own: [] }, now = this.age || 0, q = hypot(d[0], d[1]); for (const k of ["net", "own"]) while (e[k].length && now - e[k][0].t > .9) e[k].shift(); b.set(o, e); if (q < 1e-4) return 0;
+    let left = q; const L = e[from]; while (left > 0 && L.length) { const u = min(left, L[0].q); L[0].q -= u; left -= u; if (L[0].q < 1e-6) L.shift(); } if (left > 0) e[from == 'net' ? 'own' : 'net'].push({ q: left, t: now }); return this.shoved(d, left / q);
+  }
+  /* somebody else's car: show it giving way at once, until their computer tells us how it went */
+  shove(d) { const n = this.nt; if (!n) return; n.vx += d[0]; n.vy += d[1]; n.r = clamp(n.r + d[2], -6, 6); const p = this.push && this.push.t > 0 ? this.push : { x: 0, y: 0, r: 0, vx: n.vx - d[0], vy: n.vy - d[1] }; p.x += d[0]; p.y += d[1]; p.r += d[2]; p.t = PUSH; this.push = p; }
+  net(m, age = .05, lat = .06) {               // state from another player's computer, age seconds old by now. lat: how long word takes to get here
+    if (this.push && PUSH - this.push.t - age > lat + .14) this.push = null;                    // sent after they heard about the hit: what they say goes
+    this.nt = { x: m[0], y: m[1], h: m[2], vx: m[3], vy: m[4], r: m[5], prog: m[7], age: 0 }; const P = this.push; if (P && P.t > 0) { const n = this.nt, L = P.x * P.x + P.y * P.y, k = L > .01 ? 1 - clamp(((n.vx - P.vx) * P.x + (n.vy - P.vy) * P.y) / L, 0, 1) : 0, a = PUSH - P.t - age; n.vx += P.x * k; n.vy += P.y * k; n.r += P.r * k; n.x += P.x * k * a; n.y += P.y * k * a; if (k < .3) P.t = 0; } { const n = this.nt; for (let t = min(age, .45); t > 0; t -= .02) this.ahead(n, min(t, .02)); } this.delta = m[6]; this.in.gas = m[8]; this.spin = m[9];
+    this.lap = m[10]; this.last = m[11]; this.best = m[12]; this.done = m[13]; this.laps = m[14]; this.quiet = 0;
+    this.nt.z = m[15]; this.nt.roll = m[16]; this.nt.pitch = m[17]; if (m[18] > this.dmg + .15) this.hit = 4; this.dmg = m[18]; const f = m[19] | 0; if (f & 1 && !this.wingOff) { this.wingOff = true; this.ev.push('wing'); } else if (!(f & 1)) this.wingOff = false; if (f & 2 && !this.tumble) this.ev.push('flip'); this.tumble = f & 2 ? 1 : 0; if (f & 4) this.ghost = .3;
+    if (!this.seen || hypot(this.nt.x - this.x, this.nt.y - this.y) > 14) { this.x = this.nt.x; this.y = this.nt.y; this.h = this.nt.h; } this.seen = 1;
+  }
+  /* their engine, as their own computer runs it: real revs in the real gear, and the count of limiter cuts so far. Only a count that is still going up means they are on the limiter now */
+  hear(rev, n) { if (this.heardN != null && n != this.heardN) this.limT = .16; this.heardN = n; this.heard = rev; }
+  rumble(dt) {
+    const lost = this.quiet > .6; if (lost) { this.in.gas = 0; this.limT = 0; } this.limT = max(0, (this.limT || 0) - dt);
+    this.rev = mix(this.rev, lost ? 0 : this.heard ?? min(.98, this.v / ((this.vt || this.k.top) * GEARED) + this.spin * .2 * this.in.gas), 1 - Math.exp(-(lost ? 3 : 18) * dt));
+    if (this.cutT > 0) this.cutT -= dt; else { this.onT += dt; if (this.limT > 0 && this.onT > .032) { this.cutT = .055; this.onT = 0; this.cuts++; } }
+  }
+  /* roll a heard state forward in time */
+  ahead(n, dt) { const c = cos(n.r * dt * .8), s = sin(n.r * dt * .8), vx = n.vx * c - n.vy * s; n.vy = n.vx * s + n.vy * c; n.vx = vx; n.x += n.vx * dt; n.y += n.vy * dt; n.h += n.r * dt; n.prog += hypot(n.vx, n.vy) * dt; n.age += dt; }
+  coast(dt, surf) {                            // follow that state, guessing ahead between messages
+    const n = this.nt; this.quiet = (this.quiet || 0) + dt; if (this.push) this.push.t -= dt; if (!n) return; this.rumble(dt);
+    if (n.age < 1) this.ahead(n, dt);
+    const q = 1 - Math.exp(-11 * dt); this.x += n.vx * dt * .999 + (n.x - this.x - n.vx * dt) * q; this.y += n.vy * dt * .999 + (n.y - this.y - n.vy * dt) * q; this.h = wrap(this.h + wrap(n.h - this.h) * q);
+    this.vx = n.vx; this.vy = n.vy; this.r = n.r; const vf = n.vx * cos(this.h) + n.vy * sin(this.h); this.beta = this.v > 2 ? atan2(-n.vx * sin(this.h) + n.vy * cos(this.h), abs(vf)) : 0;
+    this.z = mix(this.z, n.z, q); this.roll += wrap(n.roll - this.roll) * q; this.pitch += wrap(n.pitch - this.pitch) * q;
+    this.sy = this.ay = mix(this.ay, this.v * n.r, min(1, dt * 6)); this.w = max(vf, 0) + this.spin * 16; this.rs = -clamp(this.sy * this.k.ch.rs, -.05, .16); this.track(); this.prog = n.prog; this.after(dt, surf);
+  }
+  wall(dt = 0) {
+    const k = this.k, rad = k.Wd / 2, arm = k.L / 2 - rad; let near = false;
+    for (const e of [arm, -arm]) {
+      const px = this.x + cos(this.h) * e, py = this.y + sin(this.h) * e, p = project(px, py);
+      const out = p.d + rad - (HW + 1), inn = -(p.d - rad) - (HW + .7 + pit(p.s)), pen = max(out, inn); if (pen > -.08) near = true; if (pen <= 0) continue;
+      const q = p.th - PI / 2, sd = out > inn ? 1 : -1, nx = -cos(q) * sd, ny = -sin(q) * sd;     // points back onto the track
+      this.x += nx * pen; this.y += ny * pen;
+      // a push at the corner that touched: it stops that corner, swings the car along the wall and scrapes off some speed
+      const ax = px + nx * -rad - this.x, ay = py + ny * -rad - this.y, qx = this.vx - this.r * ay, qy = this.vy + this.r * ax, vn = qx * nx + qy * ny;
+      if (vn < 0) {
+        const I = (k.L ** 2 + k.Wd ** 2) / 11, ca = ax * ny - ay * nx, J = -vn * 1.14 / (1 + ca * ca / I), tx = -ny, ty = nx, vt = qx * tx + qy * ty, ta = ax * ty - ay * tx, lite = smooth(clamp((J - .5) / 3, 0, 1)), mu = mix(.05, .22, lite), F = clamp(-vt / (1 + ta * ta / I), -mu * J, mu * J)      /* a tap glances off, a real hit scrubs */, jx = nx * J + tx * F, jy = ny * J + ty * F;
+        this.vx += jx; this.vy += jy; this.r = clamp(this.r + (ax * jy - ay * jx) / I * mix(.42, .6, lite), -3.2, 3.2);
+        this.bump = max(this.bump, min(1, J / 6)); this.hit = max(this.hit || 0, J); this.knock(J * .85, nx, ny, 1);
+      }
+    }
+    // riding the wall: with wall drag on (a race option) the car slows a little once it has rubbed for a second and a half, until it comes off. A quick bounce off and on still counts as riding it
+    if (near) this.offW = 0; else this.offW = (this.offW || 0) + dt; this.rub = this.offW < .15 ? (this.rub || 0) + dt : max(0, (this.rub || 0) - dt * 3);
+    if (near && this.rubs !== 0 && this.rub > 1.5 && this.v > 6) { const q = 1 - clamp((this.rub - 1.5) / .6, 0, 1) * FEEL.rub * dt; this.vx *= q; this.vy *= q; }
+  }
+}
+/* how long a hit is shown on somebody else's car before their computer has to confirm it */
+const PUSH = .6;
+function collide(A, B, race) {
+  if (A.ghost > 0 || B.ghost > 0 || (A.remote && B.remote)) return;
+  const reach = (A.k.L + B.k.L) / 2; if (abs(A.x - B.x) > reach || abs(A.y - B.y) > reach) return;
+  const ra = A.k.Wd * .47, rb = B.k.Wd * .47, ea = A.k.L / 2 - ra, eb = B.k.L / 2 - rb; let best = 0, hit;
+  for (const i of [-ea, 0, ea]) for (const j of [-eb, 0, eb]) {
+    const ax = A.x + cos(A.h) * i, ay = A.y + sin(A.h) * i, bx = B.x + cos(B.h) * j, by = B.y + sin(B.h) * j;
+    const dx = bx - ax, dy = by - ay, q = hypot(dx, dy) || .01, pen = ra + rb - q; if (pen > best) { best = pen; hit = [dx / q, dy / q, i, j]; }
+  }
+  if (!hit) return;
+  const [nx, ny, i, j] = hit, w = B.k.m / (A.k.m + B.k.m); if (abs(A.z - B.z) > 1.5) return;       // one flew over the other
+  if (!A.remote) { A.x -= nx * best * w; A.y -= ny * best * w; } if (!B.remote) { B.x += nx * best * (1 - w); B.y += ny * best * (1 - w); }
+  // contact point, measured from each centre, then a standard impulse with spin and scrape
+  const ax = cos(A.h) * i + nx * ra, ay = sin(A.h) * i + ny * ra, bx = cos(B.h) * j - nx * rb, by = sin(B.h) * j - ny * rb;
+  const rx = B.vx - B.r * by - A.vx + A.r * ay, ry = B.vy + B.r * bx - A.vy - A.r * ax, vn = rx * nx + ry * ny; if (vn >= 0) return;
+  const ma = 1 / A.k.m, mb = 1 / B.k.m, ia = ma * 12 / (A.k.L ** 2 + A.k.Wd ** 2) * .8, ib = mb * 12 / (B.k.L ** 2 + B.k.Wd ** 2) * .8;
+  const ca = ax * ny - ay * nx, cb = bx * ny - by * nx, J = -vn * 1.22 / (ma + mb + ca * ca * ia + cb * cb * ib);
+  const tx = -ny, ty = nx, vt = rx * tx + ry * ty, ta = ax * ty - ay * tx, tb = bx * ty - by * tx, F = clamp(-vt / (ma + mb + ta * ta * ia + tb * tb * ib), -.32 * J, .32 * J);
+  const px = nx * J + tx * F, py = ny * J + ty * F, turn = mix(.35, 1, smooth((-vn - .8) / 3));      // light rubbing barely unsettles a car
+  const ha = [-px * ma, -py * ma, -(ax * py - ay * px) * ia * turn], hb = [px * mb, py * mb, (bx * py - by * px) * ib * turn];
+  if (A.remote || B.remote) { const [L, M, l, m] = A.remote ? [B, A, hb, ha] : [A, B, ha, hb]; L.take(M, l, 'net'); M.shove(m); race.tap(M, m, L); }
+  else { A.shoved(ha); B.shoved(hb); }
+  const e = min(1, -vn / 5); A.bump = max(A.bump, e); B.bump = max(B.bump, e); A.hit = max(A.hit || 0, -vn); B.hit = max(B.hit || 0, -vn);
+}
+/* ---------- AI driver ---------- */
+/* the speed a car can carry round the turns out in a given lane, banking and downforce included */
+function cornerSpeed(k, lane, grip) {
+  const r = R + lane, bk = atan(mix(TB[0], TB[1], clamp((lane + HW) / (2 * HW), 0, 1))), sb = sin(bk), cb = cos(bk), G = grip * k.mu * k.hold * AI.hold / .9; let v2 = r * g * G, N = g;
+  for (let i = 0; i < 7; i++) { N = g * cb + k.df * v2 + v2 / r * sb; const m = G * clamp(1 - FEEL.load * (N / g - 1), .72, 1.1); v2 = (v2 + min(4 * v2, r * (m * N * cb + g * sb))) / 2; }      // settles on the speed where grip and need meet
+  return min(k.top * .97, sqrt(v2));
+}
+/* How to turn the wheel for a given sideways pull (m/s^2): work out how much side force that needs and what slide gives it, then correct for the slide and the spin the car really has */
+function arcSteer(c, ayD, v, bk, err = 0) {
+  const k = c.k, M = k.mu * (c.grip || 1) * (g * cos(bk) + k.df * v * v + max(0, ayD) * sin(bk)), u = clamp((ayD * cos(bk) - g * sin(bk)) / M, -.96, .96), qn = abs(u) < .02 ? u / 2 : (1 - sqrt(1 - u * u)) / u, rd = ayD / v, bd = -(c.gap || .22) * qn * 1.05 + k.wb * (1 - k.ch.rw) * rd / v + (c.rs || 0);
+  return clamp(qn * AI.ff + err * AI.ke + (c.beta - bd) * AI.kb + (rd - c.r) * AI.kr, -1, 1);
+}
+/* Which groove a driver runs, -1 the bottom to 1 the wall. Everybody has a home of their own, spread from the inside to the cushion. They fan out over the first laps, about two in three drift up as the race
+   goes on and the bottom wears out, they go where they feel the most grip, and whoever is stuck behind somebody gives another lane a try. Worked out once a turn, on the way off it */
+function groove(c, race) {
+  if (c.fix != null) return c.run = c.fix; c.run ??= clamp(c.d / HW, -.4, .4); if (!race) return c.run;
+  const n = max(0, c.prog / LEN), p = clamp(n / max(4, race.o.laps), 0, 1), u = clamp((c.pref + .62) / 1.12, 0, 1), go = u * 7.31 % 1, home = min(.84, mix(-.62, .74, u) + (go < .35 ? .05 : .10 + .52 * go) * p), S = race.surface;
+  let want = home, top = -9; if (c.tryN > 0) { c.tryN--; want = c.tryL; } else if ((c.held || 0) > 2.2) { c.tryL = want = c.d > (c.heldD || 0) ? min(.84, c.run + .5) : max(-.68, c.run - .5); if (abs(want - c.run) < .2) c.tryL = want = c.run > 0 ? c.run - .5 : c.run + .5; c.tryN = 2; }
+  else for (const o of [-.34, -.17, 0, .17, .34]) { const l = clamp(home + o, -.7, .84); let q = 0; for (const f of [.25, .5, .75]) for (const h of [LS / 2, LS * 1.5 + ARC]) q += S.grip(h + ARC * f, l * HW) / 6; q -= (l - home) ** 2 * .55; if (q > top) { top = q; want = l; } }
+  c.held = 0; return c.run += clamp((want - c.run) * min(1, .45 + n * .15), -.3, .3);
+}
+/* how much quicker or slower a car is in each groove here. The drivers use it to even things out, so the bottom, the middle and the top can race each other */
+const LANES = [-.6, 0, .7], paces = {}; let pacing = false;
+function pace3(cls) { const key = cls + [R, LS, HW, TB[0], TB[1]].join(); if (!paces[key] && !pacing) { pacing = true; try { const t = LANES.map(l => soloLap(cls, 1.05, l)); paces[key] = t.map(x => clamp(1 + (x / t[1] - 1) * 1.25, .90, 1.06)); } finally { pacing = false; } } return paces[key]; }
+const evenOut = (T, l) => l < 0 ? mix(T[1], T[0], min(1, l / LANES[0])) : mix(T[1], T[2], min(1, l / LANES[2]));
+function drive(c, cars, dt, cap, race) {
+  const k = c.k, v = c.v, I = c.in, ag = c.aggr * (1 - .6 * clamp((v - 24) / 18, 0, 1)); c.think -= dt;                 // ag: 0 polite, 1 elbows out
+  if (c.think <= 0) {                        // pick a lane a few times a second
+    c.think = .18 - .07 * ag + Math.random() * .1;
+    const line = c.wantPit ? -HW : (c.run ?? groove(c, race)) * HW + sin(c.wob + c.prog * .011) * .06 * HW;      // about to pit: run the bottom
+    let block = null, bg = 99, tail = null, tg = 99; const side = { l: false, r: false };
+    for (const o of cars) {
+      if (o == c || o.ghost > 0) continue; const ds = wrapS(o.s - c.s), need = (k.Wd + o.k.Wd) / 2 + .35 - .2 * ag + v * .008 * (1 - .5 * ag), dd = o.d - c.d;
+      if (ds > 0 && ds < 5 + v * .6 + max(0, v - o.v) * 1.1 && abs(dd) < need && ds < bg) { bg = ds; block = o; }
+      if (ds < -k.L && ds > -4 - v * .3 && o.v > v - 1 && -ds < tg) { tg = -ds; tail = o; }
+      if (abs(ds) < (k.L + o.k.L) / 2 + 1.4 - .6 * ag) { if (dd < 0 && dd > -need * 1.7) side.l = true; if (dd > 0 && dd < need * 1.7) side.r = true; }
+    }
+    const lim = HW - k.Wd * .65 - .4 - min(.5, v * .012), low = lim - min(1.6, v * .036);      // a fast car needs room to slide, most of all by the inside tires
+    if (block && !cap) {
+      const wide = (k.Wd + block.k.Wd) / 2 + .55 - .28 * ag + v * .012 * (1 - .5 * ag), inn = block.d - wide, out = block.d + wide;
+      const okI = inn > -low && !side.l, okO = out < lim && !side.r;
+      const low1 = abs(c.d - block.d) > .4 ? c.d < block.d : line < block.d; if (okI && (low1 || !okO)) c.laneT = inn; else if (okO) c.laneT = out;      // go by on the side of the groove you like
+      c.block = block; if (bg < 4 + v * .35) { c.held = (c.held || 0) + .25; c.heldD = block.d; }
+    } else { c.block = null; let t = line; if (tail && ag > .4) t += clamp(tail.d - c.d, -1, 1) * (ag - .4) * HW * .38;       // cover the lane of whoever is closing
+       if (side.l && t < c.d) t = c.d + .25; if (side.r && t > c.d) t = c.d - .25; if (!cap) c.laneT = t; }
+    c.laneT = clamp(c.laneT, -low, lim);
+  }
+  // hurt car: come down off the last turn, onto pit road, and stop at a stall. If it misses the opening it goes round again.
+  const q0 = wrapS(c.s), pe = pitEnd(), full = pe - pitTaper(), stall = ((c.idx || 0) % 3 - 1) * min(5, full * .5), pitting = c.wantPit && !cap && q0 > -pe - min(60, ARC * .85) && q0 < full && (c.pz || q0 < 0 && (q0 < -full * .6 || c.d < -HW + k.Wd)); if (pitting) { c.laneT = q0 < -pe - 2 ? -HW + k.Wd * .8 : -HW - 3.6; c.block = null; } else if (c.pz) c.laneT = q0 < full - 4 ? -HW - 3.4 : -HW + k.Wd;
+  const shift = (2.2 + 1.3 * ag + v * .03) * (pitting || c.pz ? 1.8 : 1); c.lane += clamp(c.laneT - c.lane, -shift * dt, shift * dt);
+  const look = pitting || c.pz ? 4 + v * .8 : AI.look0 + v * AI.look, p = pos(c.s + look, c.lane + (pitting || c.pz ? 0 : ((c.bias ??= HW * .35) + clamp((c.lane - c.d) * .8, -HW * .5, HW * .5)) * turnness(c.s + look))), ang = atan2(p.y - c.y, p.x - c.x), dir = v > 2 && cos(c.h - c.th) > -.2 ? atan2(c.vy, c.vx) : c.h;
+  const ayD = c.want = (c.want || 0) + clamp(clamp(2 * v * v * sin(clamp(wrap(ang - dir), -1.2, 1.2)) / look, -14, 30) - (c.want || 0), -AI.slew * dt, AI.slew * dt);
+  I.steer = v < 5 ? clamp(wrap(ang - dir) * 2.5, -1, 1) : arcSteer(c, ayD, v, bank(c.s, c.d), wrap(ang - dir));
+  /* aiming at a spot up ahead cuts the corner, so every car would end up at the bottom. Each driver learns, turn by turn, how far out to aim to really run the lane it wants */
+  { const tn = turnness(c.s); if (tn > .98 && !cap && !pitting && !c.pz) { c.offN = (c.offN || 0) + 1; c.off = (c.off || 0) + c.lane - c.d; } else if (tn < .5 && c.offN) { if (c.offN > 20) c.bias = clamp(c.bias + .7 * c.off / c.offN, -HW * .3, HW * 1.8); c.off = c.offN = 0; if (!cap) groove(c, race); } }
+  // speed: roll into the turn, hold, then drive off
+  const h = LS / 2, s = mod(c.s); let toTurn = 0;
+  if (s < h) toTurn = h - s; else if (s < h + ARC * .74) toTurn = 0; else if (s < h + ARC + LS) toTurn = h + ARC + LS - s; else if (s < h + 1.74 * ARC + LS) toTurn = 0; else toTurn = LEN - s + h;
+  // the best drivers use all the grip there is, the others leave some on the table
+  const lack = 1.145 - c.skill * (c.boost || 1), push = clamp(1 - lack * .75, .76, 1.01), foot = clamp(1 - (lack - .03) * 1.5, .7, 1);
+  const vc = cornerSpeed(k, c.lane, c.grip || 1) * (c.wantPit && !cap ? min(push, .88) : c.even && !cap ? clamp(push * evenOut(c.even, c.lane / HW), .7, 1.015) : push); let vt = min(sqrt(vc * vc + 2 * (7.6 + 1.6 * ag) * max(0, toTurn - 3 + 1.5 * ag - v * .15)), k.top);
+  if (cap) vt = cap; if (pitting) { const go = stall - q0; vt = min(vt, q0 < -pe ? sqrt(100 + 7 * (-pe - q0)) : go < .8 ? 0 : min(11, sqrt(7 * go))); }
+  if (c.block && abs(c.block.d - c.d) < (k.Wd + c.block.k.Wd) / 2) { const room = wrapS(c.block.s - c.s) - (k.L + c.block.k.L) / 2; vt = min(vt, c.block.v + max(-3, (room - (.6 + v * .02) * (1 - .75 * ag)) * 1.4 + .5 * ag)); }
+  const e = vt - v, over = clamp(max((abs(c.beta) - k.ch.hold * .8) * 2.5, (c.sat - AI.sat) * AI.satk), 0, .85);
+  I.gas = clamp(.32 + v * .006 + e * .5, 0, foot) * (1 - over); I.brake = e < -1.1 ? clamp((-e - 1.1) * .35, 0, .8) : 0; if (pitting && vt < 1) { I.gas = 0; I.brake = 1; }
+}
+
+/* the speed a class is geared for on this track */
+const trackTop = (k, vc = cornerSpeed(k, 0, 1)) => min(k.top, 1.05 * max(vc * 1.19, sqrt(vc * vc + 8 * LS)), 1.055 * Math.cbrt((.95 * vc) ** 3 + .456 * k.pw * LS));
+/* ---------- race ---------- */
+class Race {
+  // o: { cls, laps, mode:'practice'|'qualify'|'race', help, surface, lock (the dirt never changes), entries:[{name,num,look,you,k,skill,remote,bot,pid}], paceT, quali (everyone runs for time at once and nobody can touch) }
+  constructor(o) {
+    this.o = o; this.k = CLASSES[o.cls]; this.t = 0; this.clock = 0; this.phase = 'pace'; this.events = [];
+    const vc = cornerSpeed(this.k, 0, 1), solo = o.mode != 'race', n = o.entries.length; this.vc = vc; this.vt = trackTop(this.k, vc);
+    this.surface = o.surface || new Surface(o.prep); this.surface.k = o.lock ? 0 : solo ? .06 : 2.7 / max(5, o.laps * n / 10) * 12 / (LEN / vc);
+    const gap = this.k.L + 2.2; this.pace = solo ? vc * .7 : vc * .45; const lead = this.pace * 4.4 + 9;
+    this.cars = o.entries.map((e, i) => {
+      const c = new Car({ k: e.k || buildCar(o.cls), idx: i, name: e.name, num: e.num, look: e.look, you: !!e.you, man: !!e.man, vt: this.vt, remote: !!e.remote, bot: !!e.bot, pid: e.pid, help: e.you ? o.help : 1, pref: e.pref ?? (Math.random() * 1.1 - .62), skill: e.skill ?? 1, aggr: e.aggr ?? .3, tough: o.damage === 0 ? 0 : 1, rubs: o.rub === 0 ? 0 : 1 }); if (e.fix != null) c.fix = e.fix; if (o.mode == 'race' && !e.remote) c.even = pace3(o.cls);
+      const back = o.quali ? this.pace * 5.6 + 14 + i * min(45, (LEN - this.pace * 5.6 - 24) / n) : lead + floor(i / 2) * gap; c.place(LEN - back, solo ? 0 : i % 2 ? HW * .3 : -HW * .3, this.pace); c.prog = -back; return c;
+    });
+    this.me = this.cars.find(c => c.you); if (o.hot) this.me.ghost = 5.5; this.idN = n; this.line = 0; this.leg = 0; this.cauN = 0; this.greenAt = 0; this.wreckT = 0; this.timed = !!(o.hot || o.quali); this.wild = o.mode == 'race' && o.caution !== 0 && n > 2;
+  }
+  /* open hot laps: people roll out and leave while the session runs, each in a car of their own choosing */
+  add(e) { const c = new Car({ k: buildCar(e.cls), idx: this.idN++, name: e.name, num: e.num, look: e.look, pid: e.pid, key: e.key, remote: true, vt: trackTop(CLASSES[e.cls]), tough: 1 }); c.place(0, 0, 0); this.cars.push(c); return c; }
+  drop(c) { const i = this.cars.indexOf(c); if (i >= 0 && c != this.me) this.cars.splice(i, 1); }
+  /* A bad wreck: somebody on their roof, or a pile-up that leaves cars stopped or torn up. One car spinning on its own is just racing. */
+  wreck(dt) {
+    if (!this.wild || this.over || this.follow) return false; const lead = max(...this.cars.map(c => c.out ? 0 : c.lap)); let bad = 0, still = 0;
+    for (const c of this.cars) {
+      if (c.out || c.done) continue; const on = !c.pz && c.ghost <= 0; if (c.tumble && !c.wasT) c.pain = 3; c.wasT = c.tumble; const d = c.dmg - (c.dmg0 ?? c.dmg); c.dmg0 = c.dmg; if (d > 0) c.knocks = (c.knocks || 0) + d; c.knocks = max(0, (c.knocks || 0) - dt * .09); if (c.knocks > .34) { c.pain = max(c.pain || 0, 2.5); c.knocks = 0; }
+      if (c.v > 7) c.went = 1; c.halt = on && c.v < 2.4 ? (c.halt || 0) + dt : 0; if (c.halt > .9 && c.went) still++; if (c.halt > 5) c.went = 0; if (c.pain > 0) { c.pain -= dt; bad += c.tumble || c.v < 6 ? 2 : 1; }
+    }
+    return this.cauN < 6 && this.clock - this.greenAt > 6 && lead < this.o.laps && (bad >= 2 || still >= 2);
+  }
+  /* throw the yellow. list: the running order as car numbers, so every computer in an online race lines up the same way */
+  yellow(list) {
+    if (this.phase != 'green' || this.over) return; const run = this.order().filter(c => !c.out && !c.done), hurt = c => c.tumble || c.wingOff || c.dmg > .3 || c.halt > .5; const top = max(...run.map(c => c.prog)); this.cauList = list || [...run.filter(c => !hurt(c)), ...run.filter(hurt)].map(c => [c.idx, max(0, floor((top - c.prog) / LEN))]); this.cauN++; this.phase = 'caution'; this.cauT = 0; this.events.push('caution');
+  }
+  /* the wreckers have been out: patch everyone up and line them up in twos behind the leader, one lap from the green */
+  lineup() {
+    const downs = new Map(this.cauList), list = [...downs.keys()].map(i => this.cars[i]).filter(c => c && !c.out && !c.done), L = max(1, ...list.map(c => c.lap)), gap = this.k.L + 2.2, lead = this.pace * 4.4 + 9; this.line = L * LEN;
+    list.forEach((c, i) => { const back = lead + floor(i / 2) * gap, down = min(downs.get(c.idx), L); c.nt = c.push = c.bumps = null; c.lap = L - down; c.place(LEN - back, i % 2 ? HW * .3 : -HW * .3, this.pace); c.prog = (L - down) * LEN - back; c.started = false; c.wingOff = false; c.dmg = min(c.dmg, .12); c.dmg0 = c.dmg; c.pull = c.dmg ? c.pull : 0; c.wantPit = 0; c.pz = 0; c.ghost = 0; c.pain = c.knocks = c.halt = 0; c.ax = c.ay = 0; });
+    if (this.taps) this.taps.length = 0; this.leg++; this.phase = 'pace'; this.paceAt = this.t; this.events.push('lineup');
+  }
+  order() { if (this.timed) return [...this.cars].sort((a, b) => (a.best || 1e9) - (b.best || 1e9) || a.idx - b.idx);      // practice: the quickest lap so far is on top
+    return [...this.cars].sort((a, b) => a.out != b.out ? (a.out ? 1 : -1) : (a.done && b.done) ? a.done - b.done : a.done ? -1 : b.done ? 1 : b.prog - a.prog); }
+  /* stop on pit road with a hurt car and the crew goes to work: new wing first, then the bodywork */
+  crew(c, dt) {
+    const hurt = c.wingOff || c.dmg > .02; c.free = !hurt; if (!c.pz || c.v > 1.3 || c.tumble || !hurt) { c.work = 0; if (!hurt) c.wantPit = 0; return; }
+    if (!c.work && c.you) this.events.push('pit'); c.work += dt; if (c.wingOff) { if (c.work > 2.2) c.wingOff = false; return; } c.dmg = max(0, c.dmg - dt * .28);
+    if (c.dmg <= .02) { c.dmg = 0; c.pull = 0; c.work = 0; c.wantPit = 0; c.free = true; if (c.you) this.events.push('fixed'); }
+  }
+  reset(c) { c.place(c.s, clamp(c.d, -HW * .5, HW * .5), this.vc * .3); c.ghost = 2.2; c.rub = 0; }
+  /* a bump given to a car that another computer drives: added up here and sent with the next message */
+  tap(c, d, by) { if (!this.o.online) return; const e = (this.taps ??= []).find(e => e.c == c && e.by == by); if (e) { e.d[0] += d[0]; e.d[1] += d[1]; e.d[2] += d[2]; } else this.taps.push({ c, by, d: [...d] }); }
+  /* a bump another computer says its car gave to c */
+  tapped(c, from, d) { if (c.out || c.ghost > 0 || c.remote) return; const q = c.take(from, d, 'own'); if (q > .05) { c.bump = max(c.bump, min(1, q / 2.5)); c.hit = max(c.hit || 0, q * 2); } }
+  step(dt) {
+    this.t += dt; const { o, cars } = this;
+    if (this.phase == 'pace') {
+      const lead = o.hot ? this.me.prog : max(...cars.map(c => c.out || c.done ? -1e9 : c.prog));
+      if (this.cauN ? lead > this.line - 9 || this.t - this.paceAt > 9 : o.paceT ? this.t >= o.paceT : lead > -9) { this.phase = 'green'; this.greenAt = this.clock; this.events.push('green'); for (const c of cars) c.think = Math.random() * .3; }
+    } else this.clock += dt; if (this.phase == 'caution' && (this.cauT += dt) > 5.5) this.lineup(); if (this.phase == 'green' && this.wreck(dt)) this.yellow(); const slow = this.phase == 'pace' ? this.pace : this.phase == 'caution' ? this.pace * 1.15 : 0;
+    for (const c of cars) {
+      if (c.out) continue;
+      if (c.remote) { c.nt ? c.coast(dt, this.surface) : this.phase == 'pace' && (drive(c, cars, dt, this.pace, this), c.step(dt, this.surface)); continue; }
+      if (slow) { drive(c, o.quali ? [c] : cars, dt, slow, this); if (this.phase == 'caution' && c.v > slow * 1.4) c.in.brake = max(c.in.brake, .5); }
+      else if (!c.you || c.done || c.auto) {
+        c.boost = c.done ? .75 : this.me && !this.me.done && !c.you && !o.online ? 1 + clamp((this.me.prog - c.prog) / LEN, -.2, .5) * .12 : 1;
+        drive(c, o.quali ? [c] : cars, dt, 0, this);
+      }
+      c.manOn = !!(c.man && c.you && !c.auto && !c.done && this.phase == 'green'); const lane = c.pz; c.step(dt, this.surface); this.crew(c, dt); if (lane && !c.pz && c.v < this.vc * .7 && this.phase == 'green') c.ghost = max(c.ghost, 3);       // nobody can hit you while you get back up to speed
+      // spun or parked: put the AI back, let the player choose
+      const bad = c.v < 2.2 || (cos(c.h - c.th) < -.1 && c.v < 7); c.stuck = bad && this.phase == 'green' && !c.pz ? c.stuck + dt : 0;
+      if ((!c.you || c.done) && c.stuck > 2 && !c.tumble) this.reset(c);
+      if (c.rest > 2.2) { this.reset(c); c.dmg = min(c.dmg, .65); if (o.mode == 'practice') { c.dmg = 0; c.wingOff = false; } if (c.you) this.events.push('towed'); }
+      if (!c.wantPit && (!c.you || c.auto) && !c.done && o.mode == 'race' && o.laps - c.lap >= 2 && (c.wingOff || c.dmg > .6)) c.wantPit = 1;
+      if (this.phase == 'green') {
+        c.lapT += dt; const lap = floor(c.prog / LEN);
+        if (lap >= c.lap) {                                  // crossed the line going forward
+          if (c.started) { c.last = c.lapT; if (!c.best || c.lapT < c.best) c.best = c.lapT; if (c.you) this.events.push('lap'); }
+          c.started = true; c.lapT = 0; c.lap = lap + 1;
+          if (o.mode != 'practice' && !c.done) {
+            if (lap >= o.laps || (this.over && lap > 0 && !o.quali)) { c.done = this.clock + (o.laps - lap) * 1000; c.laps = lap; if (c.you) this.events.push('finish'); }
+            else if (c.you && lap == o.laps - 1) this.events.push('white');
+          }
+        }
+      }
+    }
+    if (!this.over && cars.some(c => c.done)) { this.over = true; this.events.push('checkered'); }
+    if (!o.quali) for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) if (!cars[i].out && !cars[j].out) collide(cars[i], cars[j], this);
+  }
+}
+/* A lone AI lap time, used for the qualifying board */
+const aiLap = (cls, skill) => soloLap(cls, skill, 0);
+function soloLap(cls, skill, fix) {
+  const r = new Race({ cls, mode: 'practice', laps: 9, entries: [{ name: '', skill, fix }], help: 1 });
+  for (let i = 0; i < 120 * 150 && r.cars[0].lap < 4; i++) r.step(1 / 120);
+  return r.cars[0].best || 15;
+}
+const Sim = { BOX: id => BOX[id] || MOTO, ratio, FEEL, AI, TRACKS, CLASSES, UPGRADES, SETUP, setTrack, buildCar, upCost, pos, project, turnness, bank, height, mod, wrap, wrapS, clamp, mix, smooth, Surface, Car, Race, pit, inPit, pitEnd, pitTaper, PIT, collide, drive, aiLap, cornerSpeed,
+  get track() { return track; }, get R() { return R; }, get LS() { return LS; }, get HW() { return HW; }, get ARC() { return ARC; }, get LEN() { return LEN; } };
+if (typeof module != 'undefined') module.exports = Sim; else root.Sim = Sim;
+})(this);

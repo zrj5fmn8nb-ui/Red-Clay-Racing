@@ -1,0 +1,66 @@
+/* The opening: the Red Clay Racing logo lands in solid steel and clay, then the film, cut to Rebirth. The film was shot inside the game itself and saved as one video,
+   so it looks the same on every computer. The song keeps the time and the picture follows it. The badge is drawn live on top. Any button skips it. */
+(function (root) {
+'use strict';
+const { sin, cos, PI, min, max, abs, random } = Math, clamp = (v, a, b) => max(a, min(b, v));
+/* LEAD: how long the logo runs before the song. the rest is seconds into the song */
+const LEAD = 3.75, SPIN = 1.30, DROP = 5.05, HIT = 23.05, END = 27.8, BEATS = [1.02, 2.02, 3.02, 4, 5.05, 5.8, 6.05, 7.05, 7.8, 8.05, 9.05, 10.05, 11.05, 12.05, 13.05, 14.05, 15.05, 16.05, 17.05, 18.05, 19.05, 21.05, 23.05];
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, $ = id => document.getElementById(id), LOGO = '<svg class="logo" viewBox="0 0 1136 294" aria-hidden="true"><use href="#logo"/></svg>';
+let theme = '', dom = null, stage = '', t = -LEAD, was = 0, wait = 0, stuck = 0, guard = 0, done = null, g2 = null, motes = [], rung = false, held = false, tried = false;
+const el = (tag, c, p, txt) => { const e = document.createElement(tag); if (c) e.className = c; if (txt) e.textContent = txt; p.append(e); return e; };
+
+/* a few embers drift up behind the badge. nothing else is drawn over the picture */
+function glass(dt) {
+  if (t < HIT) return; const c = dom.cv, W = innerWidth, H = innerHeight; if (c.width != W || c.height != H) { c.width = W; c.height = H; } const g = g2; g.clearRect(0, 0, W, H);
+  while (motes.length < 34) motes.push({ x: random() * W, y: H + random() * H * .6, v: .07 + random() * .16, r: .8 + random() * 1.5, s: random() * 9 });
+  for (const m of motes) { m.y -= m.v * H * dt; m.x += sin(t * 1.3 + m.s) * 14 * dt; if (m.y < -9) { m.y = H + 9; m.x = random() * W; } g.globalAlpha = clamp(m.y / H, 0, 1) * (.35 + .35 * sin(t * 4 + m.s)); g.fillStyle = '#ffb35a'; g.beginPath(); g.arc(m.x, m.y, m.r, 0, PI * 2); g.fill(); } g.globalAlpha = 1;
+}
+/* the badge taken apart so each piece can arrive on its own: lanes sweep round the turn, letters come up out of the line, the last word slides in */
+function badge(p) {
+  const s = el('div', 'badge', p); s.setAttribute('role', 'img'); s.setAttribute('aria-label', 'Red Clay Racing'); s.innerHTML = `<svg viewBox="0 0 1136 294" aria-hidden="true"><defs><clipPath id="lgA"><rect x="90" y="56" width="1046" height="156"/></clipPath><clipPath id="lgB"><rect x="740" y="226" width="396" height="66"/></clipPath><linearGradient id="lgS" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>${$('logo').innerHTML}</svg>`;
+  const q = s.querySelector.bind(s), wrap = (e, id) => { const g = document.createElementNS('http://www.w3.org/2000/svg', 'g'); g.setAttribute('clip-path', `url(#${id})`); e.replaceWith(g); g.append(e); }; s.querySelectorAll('.lanes path').forEach((e, i) => { e.setAttribute('pathLength', 1); e.style.setProperty('--i', i); });
+  const main = q('.big'), small = q('.small'); s.querySelectorAll('.big path').forEach((e, i) => e.style.setProperty('--i', i)); wrap(main, 'lgA'); wrap(small, 'lgB'); return s;
+}
+
+function build() {
+  const r = el('div', '', document.body); r.id = 'intro'; dom = { r, v: el('video', '', r), shade: el('div', 'shade', r), cv: el('canvas', '', r) }; g2 = dom.cv.getContext('2d'); motes = [];
+  const v = dom.v; v.muted = v.defaultMuted = true; v.playsInline = true; v.preload = 'auto'; v.disablePictureInPicture = true; v.setAttribute('aria-hidden', 'true'); v.tabIndex = -1; v.onerror = () => { if (!dom || dom.v != v) return; if (tried) { dom.bad = true; return; } tried = true; fetch('video/intro.mp4').then(q => { if (!q.ok) throw 0; return q.blob(); }).then(b => { if (dom && dom.v == v) { v.src = dom.url = URL.createObjectURL(b); if (stage == 'film') v.play().catch(() => {}); } }).catch(() => { if (dom) dom.bad = true; }); }; v.src = 'video/intro.mp4';
+  dom.ttl = el('div', 'ttl', r); badge(dom.ttl); dom.press = el('div', 'press', r); { const e = el('div', '', dom.press); e.innerHTML = LOGO; e.setAttribute('role', 'img'); e.setAttribute('aria-label', 'Red Clay Racing'); } el('p', '', dom.press, 'Press any button'); dom.skip = el('div', 'skip', r, 'Press any button to skip'); dom.black = el('div', 'black', r);
+}
+const hit = e => { if (!Intro.on) return; e.stopPropagation(); if (e.type == 'keydown' && (e.repeat || ['Control', 'Alt', 'Meta', 'Shift'].includes(e.key) || /^F\d+$/.test(e.key))) return; Sound.start(); Intro.press(); };
+const away = () => { if (document.hidden && stage == 'film') finish(); };
+const Intro = {
+  on: false, logo: LOGO, get stage() { return stage; }, get t() { return t; }, get video() { return dom && dom.v; },
+  async run(end, o) {
+    if (calm || !root.Music) return end(); done = end; $('loadText').textContent = 'Warming up the lights'; Intro.on = true; document.body.classList.add('cine'); Music.load(theme = Music.first);
+    try { Game.show('late', o.look, 1); build(); } catch (e) { console.warn('intro', e); return finish(); }
+    stage = 'press'; dom.r.classList.add('waiting'); addEventListener('keydown', hit, true); addEventListener('pointerdown', hit, true); document.addEventListener('visibilitychange', away);
+    if (root.App) { Sound.start(); await new Promise(r => { const v = dom.v; if (v.readyState > 2) return r(); v.addEventListener('canplay', r, { once: true }); setTimeout(r, 4000); }); Intro.press(); }
+  },
+  press() {
+    const n = performance.now(); if (n - guard < 350) return; guard = n;
+    if (stage == 'press') { stage = 'cue'; wait = 0; Sound.start(); dom.black.classList.add('on'); } else if (stage == 'film' && t > .6 - LEAD) finish();
+  },
+  /* called every frame by the menu code */
+  frame(dt) {
+    if (!Intro.on || !dom) return; const v = dom.v;
+    if (stage == 'cue') { wait += dt; if (dom.bad || wait > 9) return finish(); if (wait > .35 && v.readyState > 2) { stage = 'film'; stuck = 0; rung = held = false; t = was = -LEAD; Game.extra = () => {}; Music.play(''); v.currentTime = 0; dom.r.classList.remove('waiting'); dom.r.classList.add('film'); v.play().catch(() => {}); } return; }
+    if (stage != 'film') return; if (dom.bad) return finish(); const at = v.currentTime; was = t;
+    if (at > .02 && dom.black.classList.contains('on')) dom.black.classList.remove('on'); if (!rung && at > .02) { rung = true; if (at < SPIN - .2) Sound.maker(SPIN - at); }
+    /* the song starts under the last black frames of the logo; the picture waits there for it if it has to */
+    const ac = Sound.ctx, can = Music.volume > 0 && !Sound.muted && ac && ac.state == 'running', lag = ac ? min(.12, ac.outputLatency || 0) : 0; if (at >= LEAD - .2 - lag) Music.play('menu', 1);
+    const m = Music.now == theme && theme ? Music.time - lag : null; stuck = at == dom.at ? stuck + dt : 0; dom.at = at;
+    if (at >= LEAD - .06 && m == null && can && !dom.late) { if (!held) { held = true; wait = 0; v.pause(); } wait += dt; if (wait > 5) dom.late = true; else return; }
+    if (m != null) { const e = at - LEAD - m; if (m < 0 && e > .03) { held = true; v.pause(); return; } if (abs(e) > .3 && !v.seeking) { v.currentTime = LEAD + m + .05; v.playbackRate = 1; } else v.playbackRate = abs(e) > .012 ? clamp(1 - e * 1.2, .9, 1.1) : 1; }
+    if (held) { held = false; v.play().catch(() => {}); } if (stuck > 3) return finish();
+    t = m != null && m > 0 ? m : at - LEAD; const on = b => was < b && t >= b; for (const b of BEATS) if (on(b)) b == DROP ? Input.rumble(1, .8, 300) : b == HIT ? Input.rumble(1, 1, 420) : Input.rumble(.6, .4, 120);
+    if (was < SPIN - LEAD && t >= SPIN - LEAD) Input.rumble(1, 1, 260); if (t >= HIT) dom.r.classList.add('hit'); glass(dt); if (t >= END || v.ended) finish();
+  },
+};
+function finish() {
+  if (!Intro.on || stage == 'out') return; removeEventListener('keydown', hit, true); removeEventListener('pointerdown', hit, true); document.removeEventListener('visibilitychange', away); stage = 'out'; if (Sound.maker) Sound.maker(0);
+  const go = () => { Game.extra = null; document.body.classList.remove('cine'); Intro.on = false; done(); }; if (!dom || !dom.black) return go(); dom.black.classList.add('on');
+  setTimeout(() => { const d = dom; d.v.pause(); go(); d.r.classList.add('gone'); setTimeout(() => { d.v.onerror = null; d.v.removeAttribute('src'); d.v.load(); if (d.url) URL.revokeObjectURL(d.url); d.r.remove(); if (dom == d) dom = null; }, 700); }, 300);
+}
+root.Intro = Intro;
+})(this);

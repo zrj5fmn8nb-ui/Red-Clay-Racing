@@ -1,0 +1,141 @@
+/* Online: up to 10 people in a room. Everyone simulates their own car; the host also drives the computer cars.
+   Only presence is used, so nobody needs edit rights. Everything heard from others is checked before use. */
+(function (root) {
+'use strict';
+const MAX = 10, { min, max, round, hypot } = Math, num = (v, a, b, d = 0) => typeof v == 'number' && isFinite(v) ? max(a, min(b, v)) : d, str = (v, n) => typeof v == 'string' || typeof v == 'number' ? String(v).replace(/[^\p{L}\p{N} ._'!?#&-]/gu, '').trim().slice(0, n) : '', hex = v => /^#[0-9a-f]{6}$/i.test(v) ? v : '#8a8f98';
+let main, room, peers = [], lobbyPeers = [], fn = () => {}, me = null, t0 = 0, raceId = 0, sendT = 0, lastS = new Map(), clock = 0, hostWas = false, settle = 0, tries = 0, hostT = 0, seenId = 0, seenT = 0;
+const Net = {
+  status: 'idle', code: '', lob: null, MAX,                        // status: idle | connecting | none | ready | joining | room
+  onChange(f) { fn = f; },
+  connect() { return main ? Promise.resolve(true) : linking ??= dial().finally(() => linking = null); },
+  get rooms() { const by = new Map(); for (const p of lobbyPeers) { const r = p.presence && p.presence.room; if (r && typeof r == 'object' && /^[a-z0-9]{4}$/.test(r.code || '')) by.set(r.code, { code: r.code, host: str(r.host, 16), cls: Sim.CLASSES[r.cls] ? r.cls : 'micro', track: Sim.TRACKS[r.track] ? r.track : 'millbridge', n: num(r.n, 1, MAX, 1), racing: !!r.racing }); } return [...by.values()]; },
+  get players() { if (seenP === peers) return seenL; seenP = peers; return seenL = peers.filter(p => p.presence && p.presence.p).map(p => { const q = p.presence.p, l = Array.isArray(q.look) ? q.look : []; return { watch: p.presence.w === 1, id: p.peer, me: isMe(p), t0: num(q.t0, 0, 9e15, 9e15), name: str(q.name, 14) || 'Driver', num: str(q.num, 3) || '0', look: { c1: hex(l[0]), c2: hex(l[1]), c3: hex(l[2]), scheme: Cars.SCHEMES.includes(l[3]) || Livery.OWN(l[3]) ? l[3] : 'Plain', stk: l[6] === 1 ? 1 : 0, nf: Livery.okFont(l[9] >> 5), lf: Livery.okFont(l[9] & 31), ...(l[7] ? { flip: 1, f1: hex(l[7]), f2: hex(l[8]) } : null), wheel: hex(l[4]), fit: fitOf(l[5]), num: str(q.num, 3) || '0', name: str(q.name, 14) }, cls: Sim.CLASSES[q.cls] ? q.cls : null, ready: p.presence.rd, pr: p.presence, h: p.presence.lob ? 0 : 1 }; }).sort((a, b) => a.h - b.h || a.t0 - b.t0 || (a.id < b.id ? -1 : 1)); },
+  get host() { const h = Net.players[0]; return h && h.h && (Date.now() < settle || (hostT && Date.now() - hostT < 5000)) ? null : h; }, get isHost() { const h = Net.host; return !!h && h.me; },
+  get myId() { const p = Net.players.find(p => p.me); return p && p.id; },
+  /* profile: {name, num, look} */
+  async open(code, profile, lob, dflt) {
+    if (!main) return false; Net.status = 'joining'; fn(); t0 = Date.now(); Net.dflt = dflt || null; settle = lob ? 0 : t0 + (dflt ? 1300 : 3000); Net.code = code; me = profile;
+    Net.why = ''; hostT = 0; seenId = 0; room = await enter(code, 3); if (!room) { Net.status = main ? 'ready' : 'none'; Net.code = ''; fn(); return false; }
+    if (!lob) setTimeout(sync, dflt ? 1400 : 3100); listen(); Net.profile(profile); if (lob) { Net.lob = clean(lob); push(room, { lob: Net.lob }); hostWas = true; } Net.status = 'room'; sync(); return true;
+  },
+  profile(p) { me = p; const l = p.look; push(room, { p: { t0, name: p.name, num: p.num, look: [l.c1, l.c2, l.c3, l.scheme, l.wheel, l.fit ? Wear.pack(l.fit) : 0, l.stk ? 1 : 0, ...(l.flip && l.f1 ? [l.f1, l.f2 || l.c2] : ['', '']), (l.nf | 0) * 32 + (l.lf | 0)], cls: p.cls || null } }); },
+  setLob(patch) { if (!Net.isHost) return; Net.lob = clean({ ...Net.lob, ...patch }); push(room, { lob: Net.lob }); advert(); fn('lob'); },
+  ready(id) { push(room, { rd: id }); }, tuneOf,
+  /* open hot laps: one shared practice session, a second one only when ten people are already in the first. lob: used by whoever gets there first */
+  async hot(profile, lob) {
+    if (!await Net.connect()) return false; if (room) Net.leave(); Net.why = ''; await nap(700); let k = 1; while (k < 9 && lobbyPeers.filter(p => !isMe(p) && p.presence && p.presence.hot === k).length >= MAX) k++;
+    push(main, { hot: k }); if (!await Net.open('hot' + k, profile, null, { ...lob, open: 1, id: Date.now() })) { push(main, { hot: null }); return false; } for (let i = 0; i < 60 && room && !(Net.host && Net.lob && Net.lob.open && Net.myId); i++) await nap(150); if (room && Net.lob && Net.lob.open) return true; Net.leave(); return false;
+  },
+  get hotCount() { return lobbyPeers.filter(p => p.presence && typeof p.presence.hot == 'number').length; },
+  /* people come and go, so the host keeps a seat list: everyone holds on to their seat while they are here */
+  seats() { const l = Net.lob; if (!l || !l.open || !Net.isHost) return; const ids = Net.players.map(p => p.id), g = l.grid.map(x => ids.includes(x) ? x : ''); for (const id of ids) if (!g.includes(id)) { const i = g.indexOf(''); if (i < 0) g.push(id); else g[i] = id; } while (g.length && !g[g.length - 1]) g.pop(); if (g.join() != l.grid.join()) Net.setLob({ grid: g }); },
+  forget(id) { lastS.delete(id); },
+  /* out of this race but still in the room: the others take the car off the track */
+  drop() { push(room, { s: null, b: null, h: null }); },
+  /* sit the next races out and watch them instead */
+  get watching() { return mine.w === 1; }, watch(on) { push(room, { w: on ? 1 : null }); fn('lob'); },
+  /* a watcher has no car of their own, so they follow whichever restart the others are on */
+  trail(race) { for (const p of Net.players) { const s = p.pr.s, b = p.pr.b, t = Array.isArray(s) ? s[0] : Array.isArray(b) && Array.isArray(b[0]) ? b[0][1] : 0; if (typeof t != 'number' || t % 1e6 !== race.id % 1e6) continue; const leg = min(60, Math.floor(t / 1e6)); if (leg > race.leg) { if (race.phase == 'caution') race.lineup(); else { race.phase = 'pace'; race.paceAt = race.t; } race.leg = leg; race.cauN = max(race.cauN, leg); } } },
+  /* true for a while after a new race number first arrives, judged by this computer's own clock */
+  get fresh() { const id = Net.lob ? Net.lob.id : 0; if (id != seenId) { seenId = id; seenT = Date.now(); } return id > 0 && Date.now() - seenT < 25000; },
+  leave() { Net.keep(''); if (room) { try { push(room, { p: null, lob: null, s: null, b: null, h: null, q: null, rd: null }); room.leave && room.leave(); } catch (e) {} } room = null; peers = []; mine = {}; hostT = 0; Net.lob = null; Net.code = ''; hostWas = false; Net.dflt = null; push(main, { room: null, hot: null }); Net.status = main ? 'ready' : 'none'; lastS.clear(); fn(); },
+  /* remembers the room for a few minutes, so a reload (or a game update) puts you straight back in */
+  keep(code) { if (/^hot/.test(code)) return; const id = Net.isHost && Net.lob ? JSON.stringify(Net.lob) : '', now = Date.now(); if (code && code == keptC && id == keptL && now - keptT < 20000) return; keptC = code; keptL = id; keptT = now;      // written now and then, not with every message
+    try { code ? localStorage.setItem('dirt.room', JSON.stringify({ code, t: Date.now(), lob: Net.isHost ? Net.lob : null })) : localStorage.removeItem('dirt.room'); } catch (e) {} },
+  kept() { try { const k = JSON.parse(localStorage.getItem('dirt.room')); return k && /^[a-z0-9]{4}$/.test(k.code) && Math.abs(Date.now() - k.t) < 6e5 ? k : null; } catch (e) { return null; } },
+  code4() { const a = 'abcdefghjkmnpqrstuvwxyz23456789'; let s = ''; for (let i = 0; i < 4; i++) s += a[Math.random() * a.length | 0]; return s; },
+  /* called every frame during a race */
+  tick(dt, race) {
+    if (!room || !race) return; clock += dt; sendT -= dt; const out = {}; let go = 0;
+    const l = Net.lob; if ((lagT -= dt) <= 0 && l) { lagT = 2; out.q = [race.id % 1e6, ...l.grid.map(g => typeof g == 'string' && lags.has(g) ? round(lags.get(g).base) : null)]; go = 1; }
+    const due = sendT <= 0; if (due) { sendT = .055; if (race.me && !race.me.out) { out.s = pack(race.me, tag(race)); go = 1; } }
+    if (due && Net.isHost) { const b = race.cars.filter(c => c.bot && !c.out).map(c => [c.bi, ...pack(c, tag(race))]); if (b.length) { out.b = b; go = 1; } for (const c of race.cars) if (c.bot) { c.remote = false; } }
+    if (go && (due || out.q)) { const H = bumped(race); if (H) { out.h = H; const all = JSON.stringify({ ...mine, ...out }).length; if (all > 3700) out.h = [H[0], ...H.slice(1).slice(-max(1, 16 - Math.ceil((all - 3700) / 40)))]; } push(room, out); }      // the whole message has to stay under 4 KB
+  },
+  /* bumps the others gave to cars this computer drives */
+  hits(race) {
+    const my = Net.myId; for (const p of Net.players) { if (p.me || !Array.isArray(p.pr.h) || p.pr.h[0] !== tag(race)) continue; const own = race.cars.find(c => c.pid == p.id && !c.you), H = p.id == (Net.host || {}).id;
+      for (const m of p.pr.h.slice(1, 17)) { if (!Array.isArray(m) || typeof m[0] != 'number' || m[0] <= (heard.get(p.id) || 0)) continue; heard.set(p.id, m[0]); const from = H && typeof m[5] == 'number' ? race.cars.find(c => c.bot && c.bi === m[5]) : own; if (!from) continue; const c = m[1] === my ? race.me : Net.isHost && typeof m[1] == 'number' ? race.cars.find(c => c.bot && c.bi === m[1]) : null; if (c && hypot(c.x - from.x, c.y - from.y) < 14) race.tapped(c, from, [num(m[2], -6, 6), num(m[3], -6, 6), num(m[4], -2.5, 2.5)]); } }
+  },
+  /* the host decides when the yellow comes out; everyone else follows */
+  flags(race) { const h = Net.isHost, l = Net.lob; race.follow = !h; if (!l || l.id != race.id) return; if (h) { if (race.cauN > (l.cau ? l.cau.n : 0)) Net.setLob({ cau: { n: race.cauN, l: race.cauList } }); } else if (l.cau && l.cau.n > race.cauN) { race.yellow(l.cau.l); if (race.phase == 'caution') race.cauN = l.cau.n; } },
+  begin(id) { raceId = id; lastS.clear(); sent = []; lagT = 1; push(room, { s: null, b: null, h: null }); }, get raceId() { return raceId; },
+  apply(race) {                                                       // newest positions from everyone else
+    if (!room || !race) return; const ps = Net.players, host = ps[0];
+    for (const c of race.cars) if (c.pid && !c.you) { const p = ps.find(p => p.id == c.pid); const off = p && !c.done && race.clock > 3 && !Array.isArray(p.pr.s); if (!p || off) { c.gone ??= Date.now(); if (!c.out && Date.now() - c.gone > (off ? 2000 : race.o.hot ? 2500 : 8000)) { c.out = true; Game.say(c.name + ' left', 1.8, 'small'); } continue; } c.gone = null; if (c.out && Array.isArray(p.pr.s) && p.pr.s[0] % 1e6 === race.id % 1e6) { c.out = false; Game.say(c.name + ' is back', 1.8, 'small'); } use(c, p.pr.s, tag(race), c.pid, p); }
+    if (host && !host.me && Array.isArray(host.pr.b)) for (const m of host.pr.b.slice(0, MAX)) if (Array.isArray(m)) { const c = race.cars.find(c => c.bot && c.bi === m[0]); if (c) { c.remote = true; use(c, m.slice(1), tag(race), 'b' + m[0], host); } }
+  },
+};
+/* the bumps this computer has given out in the last second, each with its own number */
+let sent = [], tapN = 0, heard = new Map(), lagT = 1; const lags = new Map(), stamp = () => performance.now() % 1e8;
+/* How old is this message? Clocks differ from computer to computer, so each keeps the smallest gap it has seen to every other one and tells them.
+   Half of the two gaps added up is the trip time, whatever the clocks say; anything above the smallest gap is this message being late. */
+function ageOf(p, t) {
+  const now = stamp(), d = now - t; let e = lags.get(p.id); if (!e || Math.abs(d - e.base) > 4000) lags.set(p.id, e = { a: d, b: d, base: d, at: now, lat: 60 }); e.a = min(e.a, d); if (now - e.at > 8000 || now < e.at) { e.b = e.a; e.a = d; e.at = now; } e.base = min(e.a, e.b);
+  const q = p.pr.q, i = Net.lob ? Net.lob.grid.indexOf(Net.myId) : -1; if (Array.isArray(q) && i >= 0 && typeof q[i + 1] == 'number') { const l = (e.base + q[i + 1]) / 2; if (l > -30 && l < 1500) e.lat = max(4, min(400, l)); } return [min(.45, (d - e.base + e.lat) / 1000), e.lat / 1000];
+}
+function bumped(race) { const now = Date.now(), had = sent.length; sent = sent.filter(e => now - e.t < 1000); let add = 0; if (race.taps) { for (const { c, d, by } of race.taps) if (hypot(d[0], d[1]) > .06 && (c.pid || c.bot)) { sent.push({ t: now, m: [++tapN, c.bot ? c.bi : c.pid, r2(d[0]), r2(d[1]), r2(d[2]), ...(by && by.bot ? [by.bi] : [])] }); add = 1; } race.taps.length = 0; } sent = sent.slice(-16); return add || sent.length != had ? [tag(race), ...sent.map(e => e.m)] : null; }
+/* restarts move everybody, so positions from before one are not mixed with positions from after it */
+const tag = race => race.id % 1e6 + (race.leg || 0) * 1e6;
+let linkT = 0, linking = null; async function dial() {
+    await 0; Net.status = 'connecting'; fn();
+    try { main = root.claude && root.claude.use ? await root.claude.use('room') : null; } catch (e) { main = null; }
+    Net.status = main ? 'ready' : 'none'; if (main) { main.onPeers(c => { lobbyPeers = [...c.peers]; fn('peers'); }, () => { main = null; Net.dead = true; lost('The connection to the server was closed'); }); if (main.onConnection) main.onConnection(on => { Net.link = on; clearTimeout(linkT); if (!on) linkT = setTimeout(() => { if (!Net.link) { Net.weak = true; fn('link'); } }, 2500); else if (Net.weak) { Net.weak = false; fn('link'); } }, () => {}); } fn(); return !!main;
+}
+ const nap = ms => new Promise(r => setTimeout(r, ms)), WHY = { not_permitted: 'This account cannot join rooms here', not_granted: 'This account cannot join rooms here', limit_reached: 'The server has no space for another room right now' };
+/* joining can fail for a moment, so it gets a few goes before giving up */
+async function enter(code, n) { for (let i = 0; i < n && main; i++) { try { const r = await main.join('race-' + code); if (main && Net.code == code) return r; try { r.leave(); } catch (e) {} return null; } catch (e) { Net.why = WHY[e && e.code] || ''; if (e && /not_|revoked|capability/.test(e.code || '')) return null; } if (i < n - 1) await nap(700 * (i + 1)); } return null; }
+function listen() { const r = room; r.onPeers(c => { if (room == r) { peers = [...c.peers]; sync(); } }, () => { if (room == r) again(); }); peers = [...r.peers()]; }
+/* the platform ended this room: go back in and put everything we were saying up again */
+async function again() {
+  const code = Net.code, said = mine; room = null; if (!main || Net.status != 'room') return lost('The room was closed'); Net.weak = true; fn('link'); const r = await enter(code, 6); if (Net.code != code || Net.status != 'room') { if (r) try { r.leave(); } catch (e) {} return; }
+  if (!r) { Net.weak = false; return lost('Lost the room. Open the list to go back in'); } room = r; Net.weak = false; listen(); push(room, { ...said }); fn('link'); sync();
+}
+function lost(why) { const was = Net.status; push(main, { hot: null }); room = null; peers = []; Net.lob = null; Net.code = ''; hostWas = false; Net.status = main ? 'ready' : 'none'; if (was == 'room') Net.onLost && Net.onLost(why); fn(); }
+const isMe = p => p.isMe && p.sameTab !== false;
+let mine = {}, seenP = null, seenL = [], keptC = '', keptL = '', keptT = 0; const fits = new Map(), fitOf = v => { const k = JSON.stringify(v) || ''; if (!fits.has(k)) { if (fits.size > 60) fits.clear(); fits.set(k, Wear.unpack(v)); } return fits.get(k); };
+const tidy = v => typeof v == 'number' ? (isFinite(v) ? v : 0) : Array.isArray(v) ? v.map(tidy) : v === undefined ? null : v;      // one bad number would get the whole message refused
+/* a tune heard from somebody else: known parts and whole steps only */
+function tuneOf(u) { const o = {}; if (u && typeof u == 'object') for (const k in Sim.SETUP) { const v = round(num(u[k], -3, Sim.SETUP[k].max || 3)); if (v) o[k] = v; } return o; }
+const push = (r, o) => { if (r) try { const m = {}; for (const k in o) { m[k] = tidy(o[k]); if (r == room) mine[k] = m[k]; } const q = r.presence(m); q && q.catch && q.catch(e => { Net.err = (e && (e.code + ' ' + e.message)) || 'failed'; }); } catch (e) { Net.err = String(e); } };
+function clean(l) { l = l && typeof l == 'object' ? l : {}; const seats = (a, n) => Array.isArray(a) ? a.slice(0, n).map(g => typeof g == 'number' ? round(num(g, 0, 9)) : String(g).slice(0, 80)) : [], ent = seats(l.ent, 20), spot = i => typeof i == 'number' && i >= 0 && i < ent.length && i % 1 == 0, lines = Array.isArray(l.lines) ? l.lines.slice(0, 2).map(a => Array.isArray(a) ? a.slice(0, 20).filter(spot) : []) : []; let stage = round(num(l.stage, 0, 2, 0)), heat = stage == 1 ? round(num(l.heat, 0, 1, 0)) : 0; if (stage && !lines[heat]) stage = heat = 0; return { night: l.night === 1 ? 1 : 0, heats: l.heats === 2 ? 2 : 1, stage, heat, ent, lines, seed: round(num(l.seed, 0, 1e9, 0)), bk: round(num(l.bk, -1, 3, -1)), board: Array.isArray(l.board) ? l.board.slice(0, 20).filter(e => Array.isArray(e) && spot(e[0])).map(e => [e[0], num(e[1], 0, 999)]) : [], cls: Sim.CLASSES[l.cls] ? l.cls : 'micro', track: Sim.TRACKS[l.track] ? l.track : 'millbridge', laps: round(num(l.laps, 3, 50, 10)), tod: ['day', 'dusk', 'night'].includes(l.tod) ? l.tod : 'night', prep: ['heavy', 'normal', 'slick'].includes(l.prep) ? l.prep : 'normal', lock: l.lock === 1 ? 1 : 0, bots: round(num(l.bots, 0, 9, 0)), diff: round(num(l.diff, 0, 3, 1)), even: l.even === false ? false : true, fix: l.fix === 1 ? 1 : 0, open: l.open === 1 ? 1 : 0, su: tuneOf(l.su), damage: l.damage === 0 ? 0 : 1, caution: l.caution === 0 ? 0 : 1, rub: l.rub === 0 ? 0 : 1, cau: l.cau && Array.isArray(l.cau.l) ? { n: round(num(l.cau.n, 0, 99, 0)), l: l.cau.l.slice(0, 20).filter(Array.isArray).map(e => [round(num(e[0], 0, 19, 0)), round(num(e[1], 0, 60, 0))]) } : null, id: round(num(l.id, 0, 9e15, 0)), go: round(num(l.go, 0, 9e15, 0)), grid: seats(l.grid, MAX) }; }
+function advert() { if (!Net.isHost || Net.lob.open) { push(main, { room: null }); return; } const l = Net.lob; push(main, { room: { code: Net.code, host: me.name, cls: l.cls, track: l.track, n: Net.players.length, racing: l.id > 0 } }); }
+let advN = ''; Net.touch = () => sync();
+function sync() {
+  if (!room) return; const all = Net.players, m = all.find(p => p.me), H = all.find(p => !p.h);
+  if (H) hostT = 0; else if (!hostWas && all.length > 1 && Net.lob && !hostT) { hostT = Date.now(); setTimeout(sync, 5100); }                   // the host may only have blinked: wait before anyone takes over
+  if (m && m.h && H && !H.me && t0 <= H.t0) { t0 = H.t0 + 1 + round(Math.random() * 500); Net.profile(me); return; }                        // clocks differ from computer to computer, so a guest always counts as later than the host
+  const h = Net.host; if (!h) { fn('peers'); return; }
+  if (!h.me) { if (hostWas) { hostWas = false; push(room, { lob: null }); push(main, { room: null }); } if (h.pr.lob) Net.lob = clean(h.pr.lob); } else { if (!hostWas) { hostWas = true; Net.lob = clean(Net.lob || Net.dflt); push(room, { lob: Net.lob }); } const k = Net.players.length + Net.code; if (advN != k) { advN = k; advert(); } }
+  Net.keep(Net.code); fn('peers');
+}
+const r2 = v => round(v * 100) / 100, r3 = v => round(v * 1000) / 1000;
+function pack(c, id) { return [id, r2(c.x), r2(c.y), r3(c.h), r2(c.vx), r2(c.vy), r3(c.r), r2(c.delta), r2(c.prog), r2(c.in.gas), r2(c.spin), c.lap, r3(c.last), r3(c.best), r3(c.done), c.laps || 0, r2(c.z), r2(c.roll), r2(c.pitch), r2(c.dmg), (c.wingOff ? 1 : 0) | (c.tumble ? 2 : 0) | (c.ghost > 0 ? 4 : 0), round(c.lapT * 100) % 1e5, round(stamp()), r2(c.rev), c.cuts % 1000]; }
+const LIM = [[-900, 900], [-900, 900], [-7, 7], [-90, 90], [-90, 90], [-7, 7], [-1, 1], [-300, 1e6], [0, 1], [0, 3], [0, 999], [0, 999], [0, 999], [-1e5, 1e6], [0, 999], [-1, 30], [-1e3, 1e3], [-1e3, 1e3], [0, 1], [0, 7]];
+function use(c, s, id, key, p) { if (!Array.isArray(s) || s[0] !== id || s.length < 21) return; const sig = s.join(); if (lastS.get(key) == sig) return; lastS.set(key, sig); c.net(LIM.map(([a, b], i) => num(s[i + 1], a, b)), ...(typeof s[22] == 'number' && isFinite(s[22]) ? ageOf(p, s[22]) : [])); if (s.length > 24) c.hear(num(s[23], 0, 1.3), num(s[24], 0, 999)); }
+/* ---------- the Hangout: one shared building per ten people, separate from the race rooms ---------- */
+let hr = null, hp = [], hk = 0, ht0 = 0; const nums = (a, lim) => Array.isArray(a) && a.length >= lim.length ? lim.map(([x, y], i) => num(a[i], x, y)) : null, flt = v => typeof v == 'number' ? r3(v) : v;
+const M = [[0, 11], [-500, 500], [-1, 30], [-260, 1100], [-10, 10], [0, 160], [0, 40], [0, 99], [-1.6, 1.6]], SP = [[0, 1], [0, 12], [-260, 1100], [-500, 500], [-3.3, 3.3], [-20, 280], [-.1, .6], [0, 9], [0, 1.3], [0, 1], [0, 1], [0, 1e6], [-9, 60], [0, 60], [0, 600], [0, 63], [0, 45]], strip = a => { const s = nums(a, SP); if (s) for (const i of [0, 1, 7, 11, 15, 16]) s[i] = round(s[i]); return s; }, GP = [[0, 1], [-2, 2], [-2, 2], [-2, 2], [-2, 2], [-9, 9], [-9, 9], [0, 1e6], [0, 1], [0, 20], [0, 20]], C = [[0, 2], [-50, 50], [-1, 12], [-50, 50], [-10, 10], [-20, 20], [-20, 20], [-1, 1], [-50, 1e4], [0, 9999], [0, 1e10], [0, 999]], B = [[0, 9], [-50, 50], [-1, 12], [-50, 50], [-10, 10], [-50, 1e4], [0, 9999]], F = [[0, 100], [0, 1e6], [0, 1], [0, 1], [0, 1e6], [0, 1e6], [0, 1], [0, 999]], D = [[0, 2], [-50, 50], [-50, 95], [-10, 10], [0, 100], [0, 20], [0, 1], [0, 1e6]];
+const bet = a => { const w = nums(a, [[0, 1e6], [0, 1], [0, 25000], [0, 1]]); return w && w.map(round); }, KP = [[0, 3], [-500, 500], [-1, 30], [-260, 1100], [-10, 10], [0, 9]], /* at the stoplights: see Lights in street.js */ YL = [[0, 1], [-60, 9], [0, 3], [0, 999], [0, 999]], /* a race car on the street: which one, where, how it moves */ VP = [[0, 40], [-500, 500], [-90, 900], [-10, 10], [-90, 90], [-90, 90], [0, 1.3], [0, 1], [0, 1], [-1, 1], [0, 15]], PL = [[0, 39], [-500, 500], [-5, 160], [-400, 1300], [-1, 1], [-1, 1], [-1, 1], [-1, 1], [0, 1], [0, 1], [0, 1]];
+/* a shared game: which spot, match, version, whose turn, shots taken, shot on its way, who plays, how things lie, the last shot */
+const list = (a, n) => Array.isArray(a) ? a.slice(0, n).map(v => num(v, -1e6, 1e6)) : null, table = t => Array.isArray(t) && t.length >= 9 && Array.isArray(t[6]) && t[6].length && Array.isArray(t[7]) && Array.isArray(t[8]) ? { key: num(t[0], 0, 99), mid: num(t[1], 0, 1e6), v: num(t[2], 0, 1e6), turn: clampI(t[3], t[6].length), sn: num(t[4], 0, 1e6), go: t[5] ? 1 : 0, ids: t[6].slice(0, 4).map(v => typeof v == 'string' ? v.slice(0, 80) : ''), dat: list(t[7], 110), shot: list(t[8], 8) } : null, clampI = (v, n) => Math.min(Math.min(n, 4) - 1, Math.max(0, round(num(v, 0, 9))));
+Net.hang = {
+  get on() { return !!hr; }, get full() { return hk < 0; },
+  async join(prof) {
+    if (hr) return true; if (!main) await Net.connect(); if (!main) return false; await new Promise(r => setTimeout(r, 700)); ht0 = Date.now(); const wire = r => { r.onPeers(c => { if (hr == r) hp = [...c.peers]; }, () => { if (hr == r) { hr = null; hp = []; Net.hang.lost && Net.hang.lost(); } }); hp = [...r.peers()]; Net.hang.me(prof); return true; };
+    for (hk = 1; hk < 6; hk++) { if (lobbyPeers.filter(p => !isMe(p) && p.presence && p.presence.hang === hk).length >= MAX) continue; try { hr = await main.join('hangout-' + hk); } catch (e) { hr = null; } if (!hr) return false; wire(hr); push(main, { hang: hk }); return true; } return false;
+  },
+  me(p) { const l = p.look; push(hr, { i: { t0: ht0, name: p.name, num: p.num, look: [l.c1, l.c2, l.c3, l.scheme, l.wheel, l.fit ? Wear.pack(l.fit) : 0, l.stk ? 1 : 0, ...(l.flip && l.f1 ? [l.f1, l.f2 || l.c2] : ['', '']), (l.nf | 0) * 32 + (l.lf | 0)], cls: p.cls, dr: [...DragCars.MODELS, { id: 'mine' }].map(m => (p.drag && p.drag[m.id]) || 0), dk: DragShop.pack(p.dgarage), hs: Array.isArray(p.hs) ? p.hs : Arcade.GAMES.map(k => p.hs[k.id] || 0), rc: p.rc, rk: RCar.pack(p.rcg), pk: Air.pack(p.planes), bk: Basher.pack(p.basher), mh: Midway.GAMES.map(g => (p.mid && p.mid[g.id]) || 0) } }); },
+  send(o) { const q = {}; for (const k in o) q[k] = o[k] && Array.isArray(o[k]) ? o[k].map(v => Array.isArray(v) ? v.map(flt) : flt(v)) : o[k]; push(hr, q); },
+  get myId() { const p = hp.find(isMe); return p ? p.peer : 'me'; },
+  get count() { const by = {}; for (const p of lobbyPeers) { const h = p.presence && p.presence.hang; if (typeof h == 'number') by[h] = (by[h] || 0) + 1; } return Object.values(by).reduce((a, b) => a + b, 0); },
+  /* everyone else in the building, checked and in order of arrival */
+  get peers() {
+    return hp.filter(p => !isMe(p) && p.presence && p.presence.i && typeof p.presence.i == 'object').slice(0, 14).map(p => { const s = p.presence, q = s.i, l = Array.isArray(q.look) ? q.look : [], n = str(q.num, 3) || '0', name = str(q.name, 14) || 'Driver'; return { id: p.peer, t0: num(q.t0, 0, 9e15, 9e15), name, cls: Sim.CLASSES[q.cls] ? q.cls : 'outlaw', look: { c1: hex(l[0]), c2: hex(l[1]), c3: hex(l[2]), scheme: Cars.SCHEMES.includes(l[3]) || Livery.OWN(l[3]) ? l[3] : 'Plain', stk: l[6] === 1 ? 1 : 0, nf: Livery.okFont(l[9] >> 5), lf: Livery.okFont(l[9] & 31), ...(l[7] ? { flip: 1, f1: hex(l[7]), f2: hex(l[8]) } : null), wheel: hex(l[4]), fit: Wear.unpack(l[5]), num: n, name },
+      rk: RCar.unpack(q.rk), pk: Air.unpack(q.pk), bk: Basher.unpack(q.bk), p: nums(s.p, PL), dk: DragShop.unpack(q.dk), hs: Array.isArray(q.hs) ? q.hs.slice(0, 12).map(v => round(num(v, 0, 1e6))) : [], rc: Array.isArray(q.rc) ? q.rc.slice(0, 3).map(v => num(v, 0, 999)) : [], m: nums(s.m, M), y: nums(s.y, YL), k: nums(Array.isArray(s.k) && s.k.length == 5 ? [...s.k, 0] : s.k, KP), v: nums(s.v, VP), s: strip(s.s), s2: strip(s.s2), dr: Array.isArray(q.dr) ? q.dr.slice(0, 13).map(v => num(v, 0, 60)) : [], r: nums(s.r, C), b: Array.isArray(s.b) ? s.b.slice(0, 4).map(v => nums(v, B)).filter(Boolean) : null, g: nums(s.g, GP), mh: Array.isArray(q.mh) ? q.mh.slice(0, 24).map(v => round(num(v, 0, 1e5))) : [], f: nums(s.f, F), d: nums(s.d, D), l: list(s.l, 80), t: table(s.t), w: bet(s.w), by: typeof s.by == 'string' ? s.by.slice(0, 80) : '' }; }).sort((a, b) => a.t0 - b.t0 || (a.id < b.id ? -1 : 1));
+  },
+  get t0() { return ht0; },
+  leave() { const r = hr; hr = null; hp = []; if (r) { try { push(r, { i: null, m: null, s: null, s2: null, r: null, b: null, f: null, g: null, d: null, l: null, t: null, by: null, p: null, k: null, w: null, v: null, y: null }); r.leave && r.leave(); } catch (e) {} push(main, { hang: null }); } },
+};
+root.Net = Net;
+})(this);

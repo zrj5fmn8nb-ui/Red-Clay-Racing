@@ -1,0 +1,45 @@
+/* The soundtrack: songs recorded for this game, in a mix of styles. The menus start with the theme and then move through the rest;
+   every race brings up a different one. A song is fetched shortly before it is needed and only a couple are kept in memory. */
+(function (root) {
+'use strict';
+/* loop: seconds in one trip round the song. intro: an opening that is played once. Every file carries .4 s of run-in and run-out so a loop never clicks. */
+const SONGS = {
+  rebirth: { title: 'Rebirth', loop: 160, intro: 4.805 },
+  anthem: { title: 'Under the Lights', loop: 24 * 240 / 92, intro: 4 * 240 / 92 }, backroad: { title: 'Backroad Stomp', loop: 24 * 240 / 104 }, trap: { title: 'Clay Trap', loop: 32 * 240 / 142 }, neon: { title: 'Neon Bullring', loop: 24 * 240 / 110 }, porch: { title: 'Pit Porch', loop: 24 * 240 / 94 },
+  green: { title: 'Green Flag', loop: 32 * 240 / 150 }, cushion: { title: 'On the Cushion', loop: 24 * 240 / 138 },
+  slide: { title: 'Slide Job', loop: 32 * 240 / 128 }, lastlap: { title: 'Last Lap', loop: 32 * 240 / 142 }, tiresmoke: { title: 'Tire Smoke', loop: 24 * 240 / 92 }, loudpipes: { title: 'Loud Pipes', loop: 24 * 240 / 100 }, sundown: { title: 'Sundown', loop: 20 * 240 / 80 }, wideopen: { title: 'Wide Open', loop: 32 * 240 / 140 },
+  redline: { title: 'Redline', loop: 40 * 240 / 174 }, haul: { title: 'Haul the Mail', loop: 40 * 240 / 176 }, slinger: { title: 'Mud Slinger', loop: 24 * 240 / 118 }, nightshift: { title: 'Night Shift', loop: 32 * 240 / 126 }, halfmile: { title: 'Half Mile', loop: 32 * 240 / 140 }, rooster: { title: 'Rooster Tail', loop: 36 * 240 / 164 },
+};
+const mix = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const LISTS = { menu: ['rebirth', ...mix(['anthem', 'backroad', 'trap', 'neon', 'porch', 'cushion', 'green', 'slide', 'lastlap', 'tiresmoke', 'loudpipes', 'sundown', 'wideopen', 'redline', 'haul', 'slinger', 'nightshift', 'halfmile', 'rooster'])], race: mix(['green', 'trap', 'neon', 'cushion', 'backroad', 'anthem', 'slide', 'lastlap', 'loudpipes', 'wideopen', 'tiresmoke', 'redline', 'haul', 'slinger', 'nightshift', 'halfmile', 'rooster']) }, at = { menu: 0, race: 0 };
+const bufs = new Map(), busy = {}; let main = null, an = null, bins = null, peak = 90, cur = null, vol = .6, level = 1, want = '', mode = '', pick = '', dec = null;
+/* off: songs the player does not want to hear. chosen: one picked from the list, which plays until it ends */
+const off = new Set(); let chosen = ''; const from = (m, i) => { const L = LISTS[m]; for (let k = 0; k < L.length; k++) { const n = (i + k) % L.length; if (!off.has(L[n])) return n; } return -1; }, song = m => { const i = from(m, at[m]); return i < 0 ? '' : LISTS[m][at[m] = i]; }, after = m => { const i = from(m, at[m] + 1); return i < 0 ? '' : LISTS[m][i]; };
+const Music = {
+  SONGS, get now() { return cur ? cur.name : ''; }, get title() { return want ? SONGS[want].title : ''; }, set volume(v) { vol = v; set(); }, get volume() { return vol; },
+  /* seconds into the song that is playing, or -1 */
+  get time() { return cur ? Sound.ctx.currentTime - cur.t - .2 : -1; },
+  /* m: 'menu', 'race', '' for silence, or 'pick' with a song name. lvl turns it down under the engines */
+  play(m, lvl = 1, name = '') {
+    if (m == 'race' && mode != 'race') { at.race++; chosen = ''; } mode = m; pick = name; level = lvl; want = m == 'pick' ? name : m ? chosen || song(m) : ''; set();
+    if (cur && LISTS[mode] && cur.name == want && Music.time > SONGS[want].loop + (SONGS[want].intro || 0) - 1.2) return Music.next(); load(want); swap(); if (cur && cur.name == want && LISTS[mode]) load(after(mode));
+  },
+  next() { if (!LISTS[mode]) return ''; chosen = ''; at[mode]++; want = song(mode); load(want); swap(); return want ? SONGS[want].title : ''; },
+  /* the song list */
+  off, get first() { return song('menu'); }, get want() { return want; }, choose(n) { if (!SONGS[n]) return; chosen = n; const i = LISTS[mode] ? LISTS[mode].indexOf(n) : -1; if (i >= 0) at[mode] = i; if (LISTS[mode]) { want = n; load(n); swap(); } }, allow(n, yes) { if (yes) off.delete(n); else { off.add(n); if (chosen == n) chosen = ''; } },
+  load, ready: n => bufs.has(n),
+  /* what the song sounds like right now: fills out with 0..1 from the lows to the highs. false when there is nothing to hear */
+  spec(out) { if (!an || !cur || !vol || Sound.muted) return false; an.getByteFrequencyData(bins); let top = 0; const n = out.length, hz = Sound.ctx.sampleRate / an.fftSize; for (let i = 0; i < n; i++) { const a = Math.max(1, Math.floor(38 * Math.pow(210, i / n) / hz)), b = Math.max(a + 1, Math.floor(38 * Math.pow(210, (i + 1) / n) / hz)); let v = 0; for (let k = a; k < b && k < bins.length; k++) v = Math.max(v, bins[k]); top = Math.max(top, v); out[i] = v; } peak = Math.max(top, peak - .25, 90); for (let i = 0; i < n; i++) out[i] = Math.max(0, out[i] / peak - .32) / .68; return true; },
+};
+function set() { const ac = Sound.ctx; if (!ac) return; if (!main) { main = ac.createGain(); main.gain.value = 0; main.connect(ac.destination); an = ac.createAnalyser(); an.fftSize = 2048; an.smoothingTimeConstant = .55; bins = new Uint8Array(an.frequencyBinCount); } main.gain.setTargetAtTime(Sound.muted ? 0 : vol * level, ac.currentTime, .12); }
+async function load(name) {
+  if (!name || !vol || busy[name] || bufs.has(name)) return; busy[name] = 1;
+  try { const r = await fetch(`music/${name}.mp3`); if (!r.ok) throw 0; const d = await r.arrayBuffer(); dec ??= new (root.OfflineAudioContext || root.webkitOfflineAudioContext)(2, 1, 44100); const b = await new Promise((ok, no) => dec.decodeAudioData(d, ok, no)); for (const k of [...bufs.keys()]) if (bufs.size > 1 && k != want && !(cur && cur.name == k)) bufs.delete(k); bufs.set(name, b); busy[name] = 0; swap(); } catch (e) { setTimeout(() => busy[name] = 0, 20000); }
+}
+function swap() {
+  const ac = Sound.ctx, name = vol && bufs.has(want) ? want : ''; if (!ac || ac.state != 'running' || !main || (cur ? cur.name : '') == name || (want && vol && !name)) return;      // let the old song run until the new one is ready
+  const t = ac.currentTime; if (cur) { cur.g.gain.setTargetAtTime(0, t, .3); cur.s.stop(t + 2); cur = null; } if (!name) return;
+  const s = ac.createBufferSource(), g = ac.createGain(), k = SONGS[name]; s.buffer = bufs.get(name); s.loop = true; s.loopStart = .4 + (k.intro || 0); s.loopEnd = s.loopStart + k.loop; s.connect(g); g.connect(main); s.connect(an); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + .15); s.start(t, .2); cur = { name, s, g, t };
+}
+root.Music = Music;
+})(this);
