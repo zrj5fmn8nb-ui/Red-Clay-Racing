@@ -11,7 +11,7 @@ const MODELS = [
   { id: 'flat', name: 'Flatline', sub: 'Speed run car', does: 'Low, sleek and made for the long road', cost: 2600, top: 21, pull: 14, mu: 13.5, turn: 1.10, gh: .052, w: .050, wb: .38, tr: .27, climb: .15, hop: .8, span: .64, c: ['#c8261c', '#f4f4f0', '#17181c'] }];
 /* parts that only fit these */
 const PARTS = {
-  motor: { name: 'Brushless motor', does: 'A lot more top speed', per: '+10%', max: 5, cost: 500 }, cells: { name: 'High voltage battery', does: 'Pulls harder', per: '+12%', max: 5, cost: 450 }, gears: { name: 'Tall gears', does: 'Even more top speed', per: '+7%', max: 4, cost: 400 },
+  motor: { name: 'Monster motor', does: 'Way more speed, and it pulls like crazy', per: '+40%', max: 5, cost: 500 }, cells: { name: 'High voltage battery', does: 'Pulls harder', per: '+12%', max: 5, cost: 450 }, gears: { name: 'Tall gears', does: 'Even more top speed', per: '+7%', max: 4, cost: 400 },
   tires: { name: 'Belted tires', does: 'More grip', per: '+6%', max: 4, cost: 420 }, shocks: { name: 'Long travel shocks', does: 'Lands bigger jumps without flipping', per: '+15%', max: 4, cost: 350 }, servo: { name: 'High torque servo', does: 'Turns in quicker', per: '+10%', max: 4, cost: 320 },
 };
 const cost = (k, l) => round(PARTS[k].cost * (1 + l * .7) / 10) * 10, at = id => MODELS.findIndex(m => m.id == id), hex = (v, d) => /^#[0-9a-f]{6}$/i.test(v) ? v : d;
@@ -19,7 +19,7 @@ const cost = (k, l) => round(PARTS[k].cost * (1 + l * .7) / 10) * 10, at = id =>
 function fix(o) { o = o && typeof o == 'object' ? o : {}; const w = o.own && typeof o.own == 'object' && !Array.isArray(o.own) ? o.own : {}; o.own = {}; for (const m of MODELS) if (Object.prototype.hasOwnProperty.call(w, m.id)) { const c = Array.isArray(w[m.id]) ? w[m.id] : []; o.own[m.id] = m.c.map((d, i) => hex(c[i], d)); } if (!o.own[o.k]) o.k = MODELS.map(m => m.id).find(i => o.own[i]) || ''; o.up = o.up && typeof o.up == 'object' ? o.up : {}; for (const k in PARTS) o.up[k] = clamp(o.up[k] | 0, 0, PARTS[k].max); o.cam = o.cam ? 1 : 0; o.last = o.last ? 1 : 0; return o; }
 const owned = o => o ? MODELS.filter(m => o.own[m.id]) : [];
 /* how one drives with your parts on it */
-function tune(M, up = {}) { const l = k => up[k] | 0; return { top: M.top * (1 + .10 * l('motor')) * (1 + .07 * l('gears')), pull: M.pull * (1 + .12 * l('cells')), mu: M.mu * (1 + .06 * l('tires')), hand: 12 * (1 + .10 * l('servo')), turn: M.turn * (1 + .03 * l('servo')), soft: 1 + .15 * l('shocks') }; }
+function tune(M, up = {}) { const l = k => up[k] | 0; return { top: M.top * (1 + .40 * l('motor')) * (1 + .07 * l('gears')), pull: M.pull * (1 + .30 * l('motor')) * (1 + .12 * l('cells')), mu: M.mu * (1 + .06 * l('tires')), hand: 12 * (1 + .10 * l('servo')), turn: M.turn * (1 + .03 * l('servo')), soft: 1 + .15 * l('shocks') }; }
 const mph = v => round(v * 2.237);
 
 /* ---------- the models ---------- */
@@ -85,7 +85,7 @@ function step(s, i, dt, env) {
     const fx = sin(s.a), fz = cos(s.a); let vf = s.v.x * fx + s.v.z * fz, vs = s.v.x * fz - s.v.z * fx; const g = env.ground(s.p, M.climb), dg = g - s.lg, low = s.p.y - M.gh <= g + .012;
     if (low && !(s.v.y > .4 && s.p.y - M.gh > g)) {
       const hitv = s.gv - s.v.y; if (!s.gnd) { const e = max(abs(wrap(s.pit - s.tp)), abs(wrap(s.rol - s.tr))); if (e > .95 + .12 * R.soft || hitv > 13.5 * R.soft * M.hop) { crash(s, ev); continue; } if (s.air > .3) ev.push('land'); const f = floor((abs(s.turnd) + 1.1) / (2 * PI)); if (f) { s.flips = f; ev.push('flip'); } s.sv = max(s.sv, min(.5, hitv * .05)); s.pit = wrap(s.pit); s.rol = wrap(s.rol); s.turnd = 0; s.gnd = 1; s.air = 0; }
-      const mu = R.mu * env.grip(s.p) * (i.hb ? .62 : 1), pull = i.gas * R.pull * max(0, 1 - vf / R.top), dr = pull - (i.br ? vf > .25 ? i.br * 13 : vf > -5.5 ? i.br * 7 : 0 : 0) - vf * (i.gas ? .02 : .45), sp = max(1.1, abs(vf)), side = mu * sqrt(max(.22, 1 - (dr / (mu * 1.5)) ** 2)), want = s.st * min(abs(vf) * 1.75, R.turn * (i.hb ? 1.5 : 1) * mu / sp) * (vf < -.2 ? -1 : 1);
+      const mu = R.mu * env.grip(s.p) * (i.hb ? .62 : 1), pull = min(mu * 1.15, i.gas * R.pull * max(0, 1 - vf / R.top)), dr = pull - (i.br ? vf > .25 ? i.br * 13 : vf > -5.5 ? i.br * 7 : 0 : 0) - vf * (i.gas ? .02 : .45), sp = max(1.1, abs(vf)), side = mu * sqrt(max(.22, 1 - (dr / (mu * 1.5)) ** 2)), want = s.st * min(abs(vf) * 1.75, R.turn * (i.hb ? 1.5 : 1) * mu / sp) * (vf < -.2 ? -1 : 1);
       s.yw += (want - s.yw) * (1 - exp(-h * R.hand)); s.a += s.yw * h; const c = sin(s.a), d = cos(s.a); vf = s.v.x * c + s.v.z * d; vs = s.v.x * d - s.v.z * c; const k = clamp(vs, -side * h, side * h); vs -= k; s.ay = mix(s.ay, -k / h, .1); s.ax = mix(s.ax, clamp(dr, -mu, mu), .08); vf += clamp(dr, -mu, mu * 1.15) * h; s.slip = abs(vs); s.v.x = c * vf + d * vs; s.v.z = d * vf - c * vs;
       s.gv = mix(s.gv, clamp(dg / h, -9, 11), .35); if (dg > .075) s.gv = min(1.7, .4 + abs(vf) * .12); s.p.y = max(g + M.gh, s.p.y - .02); s.v.y = max(s.gv, -4); if (s.v.y < 0 && dg > -.03) s.v.y = 0; s.pw = 0;
     } else { s.gnd = 0; s.air += h; s.v.y -= G * h; s.pw += (i.gas * 1.7 - i.br * 4.2 - s.pw * .5) * h; const o = s.pit; s.pit += s.pw * h; s.turnd += s.pit - o; s.yw += (s.st * 1.3 - s.yw) * h * 1.5; s.a += s.yw * h; s.rol -= s.rol * h * .6; s.gv = 0; s.slip = 0; s.ay *= .97; s.ax *= .97; }
